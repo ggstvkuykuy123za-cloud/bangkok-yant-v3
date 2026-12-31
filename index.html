@@ -10168,7 +10168,7 @@ function updateLivingCity(dt) {
 
       // Register 100% Offline Service Worker when hosted over http/https (GitHub Pages!)
       if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.protocol === 'http:')) {
-        navigator.serviceWorker.register('sw.js').catch(() => {});
+        try { navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (_) {} // พรีวิวแบบ sandbox ไม่อนุญาต ให้ข้ามไป
       }
       _coopSyncUI();
     })();
@@ -17852,6 +17852,7 @@ function flyTick(dt) {
       if (window.YANT_HOOK && window.YANT_HOOK.spinners && window.YANT_HOOK.spinners.length) {
         for (let hi = 0; hi < window.YANT_HOOK.spinners.length; hi++) window.YANT_HOOK.spinners[hi].rotation.z += dt * 3.8;
       }
+      if (window.__nextPr) { renderer.setPixelRatio(window.__nextPr); window.__nextPr = 0; } // ปรับความละเอียดก่อนวาด กันเฟรมดำ
       renderer.render(scene, camera);
 
       for (let i = dmgItems.length - 1; i >= 0; i--) {
@@ -17886,11 +17887,11 @@ function flyTick(dt) {
           window.__fast = curFps > 56 ? (window.__fast || 0) + 1 : 0;
           if (window.__slow >= 3 && pr > 0.72) {
             const np = Math.max(0.72, +(pr - 0.08).toFixed(2));
-            if (Math.abs(np - pr) > 0.01) renderer.setPixelRatio(np);
+            if (Math.abs(np - pr) > 0.01) window.__nextPr = np;
             window.__slow = 0;
           } else if (window.__fast >= 10 && pr < max) {
             const np = Math.min(max, +(pr + 0.06).toFixed(2));
-            if (Math.abs(np - pr) > 0.01) renderer.setPixelRatio(np);
+            if (Math.abs(np - pr) > 0.01) window.__nextPr = np;
             window.__fast = 0;
           } } dcEl.textContent = renderer.info.render.calls; triEl.textContent = renderer.info.render.triangles;
       }
