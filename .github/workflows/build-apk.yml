@@ -9,10 +9,6 @@ jobs:
   build-apk:
     runs-on: ubuntu-latest
 
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,17 +24,15 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install Android SDK components
+      - name: Setup Android SDK
         run: |
-          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKM" ]; then
-            SDKM=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -n 1)
-          fi
-          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
-          "$SDKM" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          SDKMANAGER=$(command -v sdkmanager || find /usr/local/lib/android/sdk/cmdline-tools -name sdkmanager | head -n 1)
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
       - name: Install Cordova
-        run: npm install -g cordova
+        run: |
+          npm install -g cordova
 
       - name: Create Cordova Android Project
         run: |
@@ -53,12 +47,11 @@ jobs:
           <?xml version='1.0' encoding='utf-8'?>
           <widget id="com.bangkokyant.v3" version="1.0.0" xmlns="http://www.w3.org/ns/widgets" xmlns:cdv="http://cordova.apache.org/ns/1.0">
             <name>ยันต์กรุงเทพ V3</name>
-            <description>ยันต์กรุงเทพ V3 — เกมแอ็กชัน 3D ออฟไลน์ + Co-op + PvP</description>
+            <description>ยันต์กรุงเทพ V3</description>
             <content src="index.html" />
             <access origin="*" />
             <preference name="Orientation" value="landscape" />
             <preference name="Fullscreen" value="true" />
-            <preference name="BackgroundColor" value="0xff060b18" />
             <platform name="android">
               <icon src="icon.png" />
             </platform>
