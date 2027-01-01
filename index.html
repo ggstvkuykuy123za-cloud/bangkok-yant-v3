@@ -1,3 +1,4 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
 <!doctype html>
 <html lang="th">
 <head>
@@ -9481,6 +9482,8 @@ function updateLivingCity(dt) {
           continue;
         }
         // Stationary at spawn point — subtle spin/hover only (never chases!)
+        // ศัตรูโซนที่อยู่ไกลมากเล็กจนแทบมองไม่เห็น ไม่ต้องวาด (ยังอยู่ในเกมตามเดิม)
+        ze.g.visible = Math.hypot(ze.x - camera.position.x, ze.z - camera.position.z) < 160;
         ze.g.position.set(ze.x, ze.y + Math.sin(nowS * 2.0 + i) * 0.45, ze.z);
         ze.g.rotation.y += dt * (ze.tp.id === 'nest' ? 2.1 : 0.85);
         if (ze.g.userData.ring) ze.g.userData.ring.rotation.z += dt * 1.6;
@@ -11566,6 +11569,12 @@ function updateLivingCity(dt) {
       model.traverse((o) => { if (o.isMesh || o.isSkinnedMesh) o.frustumCulled = false; });
       actor.lean.add(model);
       const findB = (nm) => model.getObjectByName(nm) || model.getObjectByName(nm.replace(/\./g, ''));
+      // กระดูกเท้าในโมเดลนี้ไม่ได้เป็นลูกของขาท่อนล่าง: จำตำแหน่งตอนท่าตั้งต้นไว้ แล้วดึงเท้าติดขาก่อนวาดทุกเฟรม
+      model.updateMatrixWorld(true);
+      actor.footLinks = ['L', 'R'].map((sd) => {
+        const leg = findB('LowerLeg.' + sd), foot = findB('Foot.' + sd);
+        return leg && foot ? { leg, foot, rel: new THREE.Matrix4().copy(leg.matrixWorld).invert().multiply(foot.matrixWorld) } : null;
+      }).filter(Boolean);
       if (!isEnemy) {
         actor.bones = {
           Hips: findB('Hips'), Abdomen: findB('Abdomen'), Torso: findB('Torso'),
@@ -16437,8 +16446,85 @@ function flyTick(dt) {
   }
 }
 
+    const _footM = new THREE.Matrix4();
+    function snapFeet(actor) {
+      (actor.footLinks || []).forEach((k) => {
+        k.leg.updateWorldMatrix(true, false);
+        k.foot.parent.updateWorldMatrix(true, false);
+        _footM.copy(k.foot.parent.matrixWorld).invert().multiply(k.leg.matrixWorld).multiply(k.rel);
+        _footM.decompose(k.foot.position, k.foot.quaternion, k.foot.scale);
+      });
+    }
+    // รวมการวาดกล่องเกราะ/ร่างกาย: กล่องที่ใช้วัสดุเดียวกันวาดในคำสั่งเดียว ตัวเดิมยังขยับและซ่อน/แสดงตามปกติ
+    const _batches = new Map(); let _batchList = [], _batchTick = 0;
+    const _isUnitBox = (o) => { const g = o.isMesh && !o.isSkinnedMesh && !o.isInstancedMesh && o.geometry, p = g && g.parameters;
+      return !!(p && g.type === 'BoxGeometry' && p.width === 1 && p.height === 1 && p.depth === 1); };
+    function batchBoxes() {
+      if (_batchTick++ % 20 === 0) {
+        _batchList = [];
+        [player.root, enemy.root].forEach((r) => r && r.traverse((o) => { if (_isUnitBox(o)) _batchList.push(o); }));
+      }
+      if (player.root) player.root.updateMatrixWorld(true);
+      if (enemy.root) enemy.root.updateMatrixWorld(true);
+      _batches.forEach((b) => { b.count = 0; });
+      for (const o of _batchList) {
+        const m = o.material;
+        let shown = true, p = o;
+        while (p && p !== scene) { if (!p.visible) { shown = false; break; } p = p.parent; }
+        // วัสดุโปร่งใสและกรณีพิเศษ ให้วาดแบบเดิม
+        if (!m || Array.isArray(m) || m.transparent || o.renderOrder !== 0) { o.layers.set(0); continue; }
+        o.layers.set(1);
+        if (!shown || !p) continue;
+        const key = m.uuid + (o.castShadow ? 's' : '') + (o.receiveShadow ? 'r' : '');
+        let b = _batches.get(key);
+        if (!b || b.count >= b.instanceMatrix.count) {
+          const nb = new THREE.InstancedMesh(o.geometry, m, b ? b.instanceMatrix.count * 2 : 64);
+          nb.frustumCulled = false; nb.castShadow = o.castShadow; nb.receiveShadow = o.receiveShadow; nb.count = 0;
+          if (b) { for (let i = 0; i < b.count; i++) { b.getMatrixAt(i, _footM); nb.setMatrixAt(i, _footM); } nb.count = b.count; scene.remove(b); }
+          scene.add(nb); _batches.set(key, nb); b = nb;
+        }
+        b.setMatrixAt(b.count++, o.matrixWorld);
+      }
+      _batches.forEach((b) => { b.visible = b.count > 0; b.instanceMatrix.needsUpdate = true; });
+    }
+    const _prevCamTarget = new THREE.Vector3(), _camStep = new THREE.Vector3();
+
+    // ตัวจับเวลา: แสดงเฟรมที่ช้าที่สุดในทุก 2 วินาที และคอมไพล์ shader ล่วงหน้าหนึ่งครั้งกันสะดุดตอนหันกล้อง
+    let _worst = [0, 0, 0], _perfAt = 0, _perfEl = null, _warmed = false;
+    function perfMeter(frame, logic, draw) {
+      const t = performance.now();
+      if (!_perfAt) _perfAt = t;
+      if (!_warmed && t - _perfAt > 1500) { _warmed = true; try { renderer.compile(scene, camera); } catch (_) {} }
+      if (frame > _worst[0]) _worst = [frame, logic, draw];
+      return; // ปิดแถบวัดและปุ่มทดสอบแล้ว
+      if (t - _perfAt < 2000) return;
+      if (!_perfEl) {
+        _perfEl = document.createElement('div');
+        _perfEl.style.cssText = 'position:fixed;left:50%;top:22%;transform:translateX(-50%);z-index:99999;pointer-events:none;background:rgba(0,0,0,.75);color:#fff;font:12px monospace;padding:3px 8px;white-space:nowrap';
+        document.body.appendChild(_perfEl);
+        // ปุ่มทดสอบ: ทำ HUD ให้โปร่งใส (ยังกดได้) เพื่อดูว่า HUD เป็นตัวถ่วงหรือไม่
+        const btn = document.createElement('button');
+        btn.textContent = 'ทดสอบ: ซ่อน HUD';
+        btn.style.cssText = 'position:fixed;left:50%;top:28%;transform:translateX(-50%);z-index:99999;font:12px sans-serif;padding:6px 10px';
+        let hidden = [];
+        btn.onclick = () => {
+          if (hidden.length) { hidden.forEach(([el, v]) => { el.style.opacity = v; }); hidden = []; btn.textContent = 'ทดสอบ: ซ่อน HUD'; return; }
+          Array.from(document.body.children).forEach((el) => {
+            if (el === btn || el === _perfEl || el.contains(renderer.domElement) || /^(SCRIPT|STYLE)$/.test(el.tagName)) return;
+            hidden.push([el, el.style.opacity]); el.style.opacity = '0';
+          });
+          btn.textContent = 'แสดง HUD';
+        };
+        document.body.appendChild(btn);
+      }
+      const p = renderer.info.programs;
+      _perfEl.textContent = 'ช้าสุด ' + Math.round(_worst[0]) + 'ms | เกม ' + Math.round(_worst[1]) + ' | วาด ' + Math.round(_worst[2]) + ' | shader ' + (p ? p.length : '-');
+      _worst = [0, 0, 0]; _perfAt = t;
+    }
+
     function loop(now) {
       requestAnimationFrame(loop);
+      const _t0 = performance.now();
       const real = (now - last) / 1000, rawDt = Math.min(0.05, Math.max(0.001, real));
       last = now;
 
@@ -16447,6 +16533,7 @@ function flyTick(dt) {
         const hs = Math.min(0.14, cam.shake * 0.65);
         camera.position.x += (Math.random() - 0.5) * hs;
         camera.position.y += (Math.random() - 0.5) * hs;
+        snapFeet(player); snapFeet(enemy); batchBoxes();
         renderer.render(scene, camera); return;
       }
       const dt = rawDt;
@@ -17589,6 +17676,14 @@ function flyTick(dt) {
         const ei = enemy.flashT > 0 ? (0.65 * (enemy.flashT / 0.12)) : 0;
         for (const fm of enemy._flashMats) { if (fm.emissive) { fm.emissive.setHex(em); fm.emissiveIntensity = ei; } }
       }
+      // กันตัวผู้เล่นกับศัตรูซ้อนทะลุกัน: ดันศัตรูออกให้ห่างอย่างน้อย 1.2 เมตร
+      if (enemy.hp > 0 && Math.abs(enemy.y - player.y) < 1.5) {
+        let dx = enemy.x - player.x, dz = enemy.z - player.z, d = Math.hypot(dx, dz);
+        if (d < 1.2) {
+          if (d < 0.001) { dx = Math.sin(player.heading); dz = Math.cos(player.heading); d = 1; }
+          enemy.x = player.x + dx / d * 1.2; enemy.z = player.z + dz / d * 1.2;
+        }
+      }
       enemy.root.position.set(enemy.x, enemy.y, enemy.z); enemy.root.rotation.y = enemy.heading;
       if (enemy.mixer) enemy.mixer.update(dt);
       } else { teleRing.material.opacity = 0; }
@@ -17794,7 +17889,7 @@ function flyTick(dt) {
       if (cityEnabled && window.YANT_WORLD && window.YANT_WORLD.colliders) {
         const cols = window.YANT_WORLD.colliders;
         const pad = 0.55;
-        const steps = 10;
+        const steps = 12;
         for (let si = 1; si <= steps; si++) {
           const t = si / steps;
           const qx = _camTarget.x + (rawCx - _camTarget.x) * t;
@@ -17817,13 +17912,16 @@ function flyTick(dt) {
         }
       }
       const prevSafe = (typeof hookState !== 'undefined') ? hookState.camSafeT : safeT;
-      const smSafe = prevSafe + (safeT - prevSafe) * Math.min(1, dt * (safeT < prevSafe ? 12.0 : 4.5));
+      const smSafe = prevSafe + (safeT - prevSafe) * Math.min(1, dt * (safeT < prevSafe ? 8.0 : 1.8));
       if (typeof hookState !== 'undefined') hookState.camSafeT = smSafe;
       const cx = _camTarget.x + (rawCx - _camTarget.x) * smSafe;
       const cy = Math.max(0.85, _camTarget.y + (rawCy - _camTarget.y) * smSafe);
       const cz = _camTarget.z + (rawCz - _camTarget.z) * smSafe;
       _camDesired.set(cx, cy, cz);
-      camera.position.lerp(_camDesired, Math.min(1, dt * 10.5));
+      // ตอนลอย/โหนใย ให้กล้องเคลื่อนไปพร้อมตัวละครก่อน แล้วค่อยเกลี่ยมุม (ไม่ตามหลังแบบกระชาก)
+      _camStep.copy(_camTarget).sub(_prevCamTarget); _prevCamTarget.copy(_camTarget);
+      if (!player.onGround && _camStep.lengthSq() < 25) camera.position.add(_camStep);
+      camera.position.lerp(_camDesired, 1 - Math.exp(-dt * (player.onGround ? 11 : 8)));
       // Hide enemy briefly ONLY if enemy's body is literally pressing against the camera lens (< 1.1m)
       if (enemyEnabled && enemy.root) {
         const dCamE = Math.hypot(enemy.x - camera.position.x, enemy.z - camera.position.z);
@@ -17852,8 +17950,9 @@ function flyTick(dt) {
       if (window.YANT_HOOK && window.YANT_HOOK.spinners && window.YANT_HOOK.spinners.length) {
         for (let hi = 0; hi < window.YANT_HOOK.spinners.length; hi++) window.YANT_HOOK.spinners[hi].rotation.z += dt * 3.8;
       }
+      snapFeet(player); snapFeet(enemy); batchBoxes();
       if (window.__nextPr) { renderer.setPixelRatio(window.__nextPr); window.__nextPr = 0; } // ปรับความละเอียดก่อนวาด กันเฟรมดำ
-      renderer.render(scene, camera);
+      const _t1 = performance.now(); renderer.render(scene, camera); perfMeter(real * 1000, _t1 - _t0, performance.now() - _t1);
 
       for (let i = dmgItems.length - 1; i >= 0; i--) {
         const d = dmgItems[i]; d.life -= dt; if (d.life <= 0) { d.el.remove(); dmgItems.splice(i, 1); continue; }
@@ -17864,7 +17963,7 @@ function flyTick(dt) {
         d.el.style.opacity = Math.min(1, (d.life / d.max) * 1.4);
       }
 
-      hpBar.style.width = (player.hp / player.maxHp * 100) + '%'; hpTxt.textContent = player.hp + ' / ' + player.maxHp;
+      hpBar.style.width = (player.hp / player.maxHp * 100) + '%'; hpTxt.textContent = Math.ceil(player.hp) + ' / ' + player.maxHp;
       akBar.style.width = player.ak + '%'; akTxt.textContent = Math.floor(player.ak) + '%';
       bYantra.classList.toggle('ready', player.ak >= 40);
       const clinchReady = enemyEnabled && enemy.state !== 'DEAD' && player.comboStep >= PUNCH_PROFILES.length && Math.hypot(enemy.x - player.x, enemy.z - player.z) < 6.8;
@@ -17882,18 +17981,8 @@ function flyTick(dt) {
       if (fpsT >= 0.4) {
         curFps = Math.round(frames / fpsT); frames = fpsT = 0;
         fpsEl.textContent = curFps;
-        { const pr = renderer.getPixelRatio(), max = window.__prMax || pr;
-          window.__slow = curFps < 45 ? (window.__slow || 0) + 1 : 0;
-          window.__fast = curFps > 56 ? (window.__fast || 0) + 1 : 0;
-          if (window.__slow >= 3 && pr > 0.72) {
-            const np = Math.max(0.72, +(pr - 0.08).toFixed(2));
-            if (Math.abs(np - pr) > 0.01) window.__nextPr = np;
-            window.__slow = 0;
-          } else if (window.__fast >= 10 && pr < max) {
-            const np = Math.min(max, +(pr + 0.06).toFixed(2));
-            if (Math.abs(np - pr) > 0.01) window.__nextPr = np;
-            window.__fast = 0;
-          } } dcEl.textContent = renderer.info.render.calls; triEl.textContent = renderer.info.render.triangles;
+        // ปิดการลดความละเอียดอัตโนมัติ: ใช้ค่าตามระดับกราฟิกที่ผู้เล่นเลือก
+        dcEl.textContent = renderer.info.render.calls; triEl.textContent = renderer.info.render.triangles;
       }
     }
 
@@ -26338,3 +26427,4 @@ function flyTick(dt) {
   </script>
 </body>
 </html>
+</body></html>
