@@ -63,14 +63,16 @@
     .combo-lbl { font-size: 11px; font-weight: 800; color: #fecaca; letter-spacing: 0.08em; }
 
     .banner {
-      position: fixed; top: calc(44px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 15;
+      position: fixed; top: calc(44px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%) translateY(-4px); z-index: 15;
       font-size: 11px; font-weight: 800; letter-spacing: 0.02em; color: var(--gold);
-      background: rgba(10, 12, 20, 0.56); border: 1px solid rgba(253, 224, 71, 0.35);
-      border-radius: 999px; padding: 3px 10px; max-width: 72vw; overflow: hidden; text-overflow: ellipsis;
-      text-shadow: 0 1px 6px rgba(0,0,0,0.9); pointer-events: none; opacity: 0;
-      transition: opacity 0.14s ease; white-space: nowrap;
+      background: linear-gradient(135deg, rgba(8,14,28,0.80), rgba(15,23,42,0.72));
+      border: 1px solid rgba(253, 224, 71, 0.55);
+      box-shadow: 0 0 10px rgba(253,224,71,0.28), 0 3px 10px rgba(0,0,0,0.4), inset 0 0 8px rgba(253,224,71,0.08);
+      border-radius: 999px; padding: 4px 13px; max-width: 72vw; overflow: hidden; text-overflow: ellipsis;
+      text-shadow: 0 0 8px currentColor, 0 1px 6px rgba(0,0,0,0.9); pointer-events: none; opacity: 0;
+      transition: opacity 0.16s ease, transform 0.16s ease; white-space: nowrap;
     }
-    .banner.show { opacity: 1; }
+    .banner.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
     .hud-tr {
       position: fixed; top: calc(10px + env(safe-area-inset-top)); right: 10px; z-index: 12;
@@ -1963,7 +1965,7 @@
     </div>
   </div>
 
-  <div class="enemy-hud">
+  <div class="enemy-hud" style="display:none">
     <div class="enemy-name">นักเลงอาคม (โครง 62 กระดูก)</div>
     <div class="bar-bg"><div class="bar-fill ehp" id="eHpBar"></div></div>
   </div>
@@ -2220,7 +2222,7 @@
       <button class="pill hook-btn" id="btnHooks" type="button" title="เปลี่ยนเครื่องฮุก">ฮุก</button>
       <button class="pill active" id="btnHelmetQuick" type="button">หมวก: เปิด</button>
       <button class="pill" id="btnCam">มุมมอง: สู้</button>
-      <button class="pill active" id="btnEnemy">ศัตรู: เปิด</button>
+      <button class="pill" id="btnEnemy">ศัตรู: ปิด</button>
       <button class="pill active" id="btnTattoo">ยันต์ห้าแถว: เปิด</button>
     </div>
     <div class="row">
@@ -11465,8 +11467,9 @@ function updateLivingCity(dt) {
       flashT: 0, recoilX: 0, recoilZ: 0, recoilY: 0, vy: 0, _flashMats: []
     };
     enemy.root.add(enemy.lean); scene.add(enemy.root);
+    enemy.root.visible = false; // คู่ซ้อมเดี่ยวนี้ปิดไว้เป็นค่าเริ่มต้น (มันเดินตามผู้เล่นตลอดเวลาไม่มี leash) กดปุ่ม "ศัตรู" มุมขวาบนเพื่อเปิดกลับมา
 
-    let hitstop = 0, koCount = 0, closeupMode = false, enemyEnabled = true, touchSprint = false;
+    let hitstop = 0, koCount = 0, closeupMode = false, enemyEnabled = false, touchSprint = false;
     const cam = { yaw: Math.PI * 0.9, pitch: 0.22, dist: 5.5, shake: 0, fov: 58, focusY: 1.35 };
 
     // Damage numbers
@@ -11625,8 +11628,29 @@ function updateLivingCity(dt) {
     }
 
     const bannerEl = document.getElementById('banner');
+    const beaconHudEl = document.getElementById('beaconHud');
     let bannerT = 0;
+
+    // กันป้ายแจ้งเตือน (banner) ไปทับปุ่ม HUD มุมขวาบน: วัดขอบล่างจริงของแถวปุ่ม
+    // (.hud-tr ห่อตัวได้หลายบรรทัดไม่เท่ากันในแต่ละเครื่อง) แล้วดันทั้งป้ายเป้าหมาย
+    // กับป้ายแจ้งเตือนลงไปอยู่ใต้แถวปุ่มเสมอ แทนที่จะตรึงตำแหน่งตายตัว
+    function _layoutTopBanners() {
+      const hudTr = document.querySelector('.hud-tr');
+      if (!hudTr || !beaconHudEl) return;
+      const hudBottom = hudTr.getBoundingClientRect().bottom;
+      const beaconTop = Math.max(6, hudBottom + 6);
+      beaconHudEl.style.top = beaconTop + 'px';
+      const beaconH = beaconHudEl.getBoundingClientRect().height || 21;
+      if (bannerEl) bannerEl.style.top = (beaconTop + beaconH + 6) + 'px';
+    }
+    window.addEventListener('resize', _layoutTopBanners);
+    window.addEventListener('orientationchange', () => setTimeout(_layoutTopBanners, 250));
+    setTimeout(_layoutTopBanners, 50);
+    setTimeout(_layoutTopBanners, 700); // หลังปุ่ม "บิน"/"ซ่อนปุ่มตี" ถูกเติมเข้าแถวปุ่ม (เพิ่มทีหลัง)
+    setInterval(_layoutTopBanners, 1000); // เผื่อแถวปุ่มเปลี่ยนความสูงระหว่างเล่น (ราคาถูกมาก เช็คแค่วินาทีละครั้ง)
+
     function showBanner(text, col) {
+      _layoutTopBanners();
       bannerEl.textContent = text; bannerEl.style.color = col || '#fde047';
       bannerEl.classList.add('show'); bannerT = 0.85;
     }
@@ -17635,7 +17659,18 @@ function flyTick(dt) {
         playClip(enemy, 'Idle', 0.15, false, 1.0);
       } else if (enemy.state === 'DEAD') {
         enemy.vx *= Math.exp(-6 * dt); enemy.vz *= Math.exp(-6 * dt); enemy.deadTimer -= dt;
-        if (enemy.deadTimer <= 0) { enemy.hp = enemy.maxHp; enemy.state = 'CHASE'; const ra = Math.random() * Math.PI * 2; enemy.x = player.x + Math.cos(ra) * 7.5; enemy.z = player.z + Math.sin(ra) * 7.5; playClip(enemy, 'Idle', 0.12, false, 1.0); }
+        if (enemy.deadTimer <= 0) {
+          enemy.hp = enemy.maxHp; enemy.state = 'CHASE';
+          const ra = Math.random() * Math.PI * 2;
+          // เกิดใหม่ไปรวมกลุ่มที่จุดสังเกตไกลๆ แทนการโผล่ใกล้ผู้เล่นซ้ำๆ ทุกครั้ง
+          if (typeof V4 !== 'undefined' && V4.landmarks && V4.landmarks.length) {
+            const lm = V4.landmarks[Math.floor(Math.random() * V4.landmarks.length)];
+            enemy.x = lm.x + Math.cos(ra) * 6.0; enemy.z = lm.z + Math.sin(ra) * 6.0;
+          } else {
+            enemy.x = player.x + Math.cos(ra) * 7.5; enemy.z = player.z + Math.sin(ra) * 7.5;
+          }
+          playClip(enemy, 'Idle', 0.12, false, 1.0);
+        }
       } else if (enemy.state === 'STUN') {
         enemy.stateTimer -= dt; enemy.vx *= Math.exp(-6.5 * dt); enemy.vz *= Math.exp(-6.5 * dt);
         if (enemy.stateTimer <= 0) enemy.state = 'CHASE';
@@ -18260,23 +18295,55 @@ function flyTick(dt) {
       return true;
     }
 
-    function spawnV4Squad(count) {
+    // กลุ่มศัตรูที่ผูกกับจุดสังเกต (landmark) ต่างๆ ทั่วแมพ: ฆ่าครบกลุ่ม = ได้รางวัลก้อนโต (ผูกกับภารกิจ)
+    V4.groups = {};
+    V4.groupSeq = 0;
+    function spawnV4Squad(count, nearPlayer) {
+      let anchorX, anchorZ, groupId = null;
+      if (nearPlayer || !V4.landmarks || !V4.landmarks.length) {
+        anchorX = player.x; anchorZ = player.z;
+      } else {
+        const lm = V4.landmarks[Math.floor(Math.random() * V4.landmarks.length)];
+        anchorX = lm.x; anchorZ = lm.z;
+        groupId = 'g' + (++V4.groupSeq);
+        V4.groups[groupId] = { remaining: 0, name: lm.name, coin: 140 * count, exp: 95 * count };
+      }
       for (let i = 0; i < count; i++) {
         if (V4.squad.length >= 10) break;
         const def = ENEMY_ARCHETYPES[Math.floor(Math.random() * ENEMY_ARCHETYPES.length)];
         const ang = Math.random() * Math.PI * 2;
-        const dist = 26 + Math.random() * 18;
-        const ex = player.x + Math.sin(ang) * dist;
-        const ez = player.z + Math.cos(ang) * dist;
+        // ใกล้ player: กระจายเป็นวงกว้าง (ของเดิม) / ใกล้ landmark: จับกลุ่มแน่นๆ เหมือนแก๊งเฝ้าจุด
+        const dist = nearPlayer ? (26 + Math.random() * 18) : (4 + Math.random() * 9);
+        const ex = anchorX + Math.sin(ang) * dist;
+        const ez = anchorZ + Math.cos(ang) * dist;
         const mesh = createV4FighterMesh(def, false);
         mesh.root.position.set(ex, 0, ez);
         V4.squad.push({
           def, mesh, isBoss: false,
           x: ex, y: 0, z: ez, hp: def.hp, maxHp: def.hp,
-          cd: 0.9 + Math.random() * 0.9, windup: 0, flashT: 0, phase: Math.random() * 6.28
+          cd: 0.9 + Math.random() * 0.9, windup: 0, flashT: 0, phase: Math.random() * 6.28,
+          groupId
         });
+        if (groupId) V4.groups[groupId].remaining++;
       }
-      if (typeof showBanner === 'function') showBanner('ศัตรูหลากสกิน ' + count + ' ตัวบุกเข้ามา!', '#f87171');
+      if (typeof showBanner === 'function') {
+        showBanner(groupId ? ('แก๊งศัตรูคุม "' + V4.groups[groupId].name + '"! ' + count + ' ตัว') : ('ศัตรูหลากสกิน ' + count + ' ตัวบุกเข้ามา!'), '#f87171');
+      }
+    }
+
+    // เคลียร์กลุ่มครบ = ได้รางวัล XP/เหรียญก้อนโต (ผูกกับภารกิจ ไม่ใช่รางวัลรายตัว)
+    function _checkV4GroupCleared(u) {
+      if (!u || !u.groupId || u._groupCounted) return;
+      const grp = V4.groups[u.groupId];
+      if (!grp) return;
+      u._groupCounted = true;
+      grp.remaining = Math.max(0, grp.remaining - 1);
+      if (grp.remaining === 0) {
+        if (typeof window.addYantCoins === 'function') window.addYantCoins(grp.coin, 'เคลียร์แก๊งศัตรู: ' + grp.name, { tag: 'combat' });
+        if (typeof window.addYantExp === 'function') window.addYantExp(grp.exp);
+        if (typeof showBanner === 'function') showBanner('✅ เคลียร์แก๊งศัตรูที่ "' + grp.name + '" หมดแล้ว! +' + grp.coin + '🪙 +' + grp.exp + 'XP', '#6ee7b7');
+        delete V4.groups[u.groupId];
+      }
     }
 
     function updateBossDrawerTag() {
@@ -19184,6 +19251,15 @@ function flyTick(dt) {
             const facingDot = Math.sin(u.mesh.root.rotation.y) * (dx / dist) + Math.cos(u.mesh.root.rotation.y) * (dz / dist);
             if (dist <= bodyReach && yOk && facingDot >= 0.35) {
               handleIncomingEnemyHit(u, u.def.dmg);
+              // ต่อคอมโบทันที (เลียนแบบระบบคอมโบผู้เล่น) แทนที่จะโจมตีครั้งละ 1 ท่าแล้วรอคูลดาวน์เสมอ
+              u._comboN = (u._comboN || 0) + 1;
+              if (u._comboN < 3 && Math.random() < 0.55) {
+                u.cd = 0; u.windup = 0.34 + Math.random() * 0.08;
+              } else {
+                u._comboN = 0;
+              }
+            } else {
+              u._comboN = 0;
             }
           }
         }
@@ -19579,7 +19655,7 @@ function flyTick(dt) {
             spawnWhiteFlashRing(u.x, 1.5, u.z, 0, 1, 0, 1.0, 10, 0.6, 0xff2d55);
           }
           if (typeof showBanner === 'function') showBanner('🔥 ' + u.def.name + ' คลั่ง! เฟส 2!', '#f43f5e');
-          spawnV4Squad(2);
+          spawnV4Squad(2, true);
         }
       }
       return ok;
@@ -20047,6 +20123,34 @@ function flyTick(dt) {
         }
       }
       return res;
+    };
+
+    // === ระบบ "บล็อค/สวนกลับ" ให้ศัตรูหลากสกิน (V4 squad) มีปฏิกิริยาจริงตอนโดนตี ===
+    // (ก่อนหน้านี้โดนตีแล้วยืนรับอย่างเดียว ไม่มีการตอบโต้เลย)
+    const _origDamageBlockWrap = damageV4Unit;
+    damageV4Unit = function(u, dmg, kbX, kbZ, heavy) {
+      if (u && u.hp > 0 && !u.ragdoll && (u.windup || 0) <= 0 && !u._staggered && !heavy) {
+        const blockChance = u.isBoss ? 0.34 : 0.22;
+        if (Math.random() < blockChance) {
+          const blockedDmg = Math.max(1, Math.round(dmg * 0.22)); // กันดาเมจไว้ราว 78%
+          u._blockFlashT = 0.22;
+          if (u._play) { try { u._play('Idle', true, 2.0); } catch (_) {} }
+          if (typeof spawnDmg === 'function') spawnDmg(u.x, (u.y || 0) + 2.1, u.z, 'BLOCK!', 'crit');
+          if (typeof playNanoSfx === 'function') { try { playNanoSfx(2); } catch (_) {} }
+          if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, 0.12);
+          // สวนกลับทันทีถ้าระยะใกล้พอ (ใช้กลไก windup/hit ที่มีอยู่แล้วของ AI เดิม)
+          const ddx = player.x - u.x, ddz = player.z - u.z, dd = Math.hypot(ddx, ddz);
+          if (dd <= (u.def.rng || 2.2) + 1.2 && (u.cd || 0) <= 0.1) {
+            u.windup = 0.30; // สวนไวกว่าท่าโจมตีปกติ (0.65)
+          }
+          const rBlk = _origDamageBlockWrap(u, blockedDmg, (kbX || 0) * 0.15, (kbZ || 0) * 0.15, false);
+          if (u.hp <= 0 || u.ragdoll) _checkV4GroupCleared(u);
+          return rBlk;
+        }
+      }
+      const r = _origDamageBlockWrap(u, dmg, kbX, kbZ, heavy);
+      if (u && (u.hp <= 0 || u.ragdoll)) _checkV4GroupCleared(u);
+      return r;
     };
 
     // Main V8 update tick hooked into updateV4Expansion
@@ -21735,9 +21839,9 @@ function flyTick(dt) {
     function triggerYantBodySkill(zone) {
       const isBurst = (zone === 'burst');
       if (isBurst) {
-        let wornAny = false;
-        Object.keys(YANT_BODY.active).forEach((z) => { if (YANT_BODY.active[z]) wornAny = true; });
-        if (!wornAny) { if (typeof showBanner === 'function') showBanner('ใส่ยันต์อย่างน้อย 1 ส่วนเพื่อใช้ระเบิดยันต์', '#fde047'); return; }
+        let wornCount = 0;
+        Object.keys(YANT_BODY.active).forEach((z) => { if (YANT_BODY.active[z]) wornCount++; });
+        if (wornCount < 8) { if (typeof showBanner === 'function') showBanner('ใส่ยันต์ให้ครบ 8 ส่วนเพื่อใช้ระเบิดยันต์ (' + wornCount + '/8)', '#fde047'); return; }
       } else if (!YANT_BODY.active[zone]) {
         return;
       }
@@ -21804,7 +21908,7 @@ function flyTick(dt) {
       });
       const burstBtn = dock.querySelector('.ys-btn[data-ys="burst"]');
       if (burstBtn) {
-        burstBtn.classList.toggle('equipped', eq >= 1);
+        burstBtn.classList.toggle('equipped', eq >= 8);
         const bRem = YANT_SKILLS.cd.burst || 0;
         burstBtn.classList.toggle('cooling', bRem > 0.05);
         const bCd = burstBtn.querySelector('.ys-cd');
