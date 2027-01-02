@@ -12618,9 +12618,9 @@ function updateLivingCity(dt) {
         const intoWall = -(player.vx * nx + player.vz * nz);
         const spd = Math.max(0.01, player.speed);
         const headOn = (intoWall / spd) > 0.68;
-        if (intoWall > 12 && performance.now() > (window.__slamAt || 0)) {
-          window.__slamAt = performance.now() + 1100;
-          breakYantArmorOnHit(intoWall > 24 ? 10 : 5, player.x - nx * 0.6, player.y + 1.2, player.z - nz * 0.6);
+        if (intoWall > 7 && performance.now() > (window.__slamAt || 0)) {
+          window.__slamAt = performance.now() + 600;
+          breakYantArmorOnHit(intoWall > 18 ? 10 : 6, player.x - nx * 0.6, player.y + 1.2, player.z - nz * 0.6);
         }
 
         // Avoid sticking/magnetizing to walls while swinging or right after releasing a swing!
@@ -14393,7 +14393,7 @@ const FLY = {
   rb.className = 'fb roll'; rb.textContent = 'ม้วน'; rb.style.right = '24px'; rb.style.bottom = '174px';
   rb.addEventListener('pointerdown', (e) => {
     e.preventDefault(); e.stopPropagation(); _ensureFlyAudio();
-    if (!FLY.on || FLY.rollCd > 0) return;
+    if (!FLY.on || FLY.rollCd > 0 || FLY.armorLock || (window.YANT_POWER && (window.YANT_POWER.state === 'offline' || window.YANT_POWER.power <= 0))) return;
     FLY.spin = 1; FLY.rollCd = 0.55; FLY.recoil = Math.max(FLY.recoil, 0.35);
     // Air-brake slightly & boost lateral turn agility
     const sp = FLY.v.length();
@@ -14463,25 +14463,121 @@ function _playMachPop(tier) {
   } catch (_) {}
 }
 
+window.getArmorFlightState = function() {
+  const _aSys = window.__armorSys;
+  if (!_aSys || !Array.isArray(_aSys.pieces) || !_aSys.pieces.length) {
+    return { total: 0, attached: 0, allBroken: false, allEquipped: true, thrustersOnline: 6, locked: !!FLY.armorLock };
+  }
+  const pcs = _aSys.pieces;
+  const total = pcs.length;
+  let attached = 0;
+  const byId = {};
+  for (let i = 0; i < total; i++) {
+    const pc = pcs[i];
+    if (pc && pc.state === 'attached') attached++;
+    if (pc && pc.id) byId[pc.id] = pc.state === 'attached';
+  }
+  const thrIds = ['wrist_L', 'wrist_R', 'foot_L', 'foot_R', 'back', 'back'];
+  let thrustersOnline = 0;
+  for (let i = 0; i < thrIds.length; i++) {
+    if (byId[thrIds[i]] !== false) thrustersOnline++;
+  }
+  const allBroken = total > 0 && attached === 0;
+  const allEquipped = attached >= total;
+  return { total, attached, allBroken, allEquipped, thrustersOnline, locked: !!FLY.armorLock };
+};
+
+function _shutdownAllFlyThrusters() {
+  FLY.k = {};
+  FLY.ramp = 0;
+  FLY.tier = 0;
+  FLY.ignited = false;
+  FLY.awaitReignite = false;
+  FLY._jetsOnline = 0;
+  if (FLY.jets) {
+    for (let i = 0; i < FLY.jets.length; i++) {
+      const jt = FLY.jets[i];
+      if (!jt) continue;
+      jt.online = false;
+      jt.sputter = 0;
+      if (jt.sp) jt.sp.visible = false;
+      if (jt.outer && jt.outer.m) jt.outer.m.visible = false;
+      if (jt.core && jt.core.m) jt.core.m.visible = false;
+      if (FLY.trails && FLY.trails[i] && FLY.trails[i].m) FLY.trails[i].m.visible = false;
+      if (FLY.hist && FLY.hist[i]) FLY.hist[i].len = 0;
+    }
+  }
+  if (FLY.wind) FLY.wind.visible = false;
+  if (FLY.vortices) {
+    for (let i = 0; i < FLY.vortices.length; i++) {
+      if (FLY.vortices[i] && FLY.vortices[i].line) FLY.vortices[i].line.visible = false;
+    }
+  }
+  if (FLY.domes) {
+    for (let i = 0; i < FLY.domes.length; i++) {
+      if (FLY.domes[i]) FLY.domes[i].visible = false;
+    }
+  }
+  if (FLY.machCone) FLY.machCone.visible = false;
+  if (FLY.laserBeam) FLY.laserBeam.visible = false;
+  if (FLY.laserMuzzleGroup) FLY.laserMuzzleGroup.visible = false;
+  if (FLY.laserCones) for (let i = 0; i < FLY.laserCones.length; i++) FLY.laserCones[i].visible = false;
+  if (FLY.laserAirRings) for (let i = 0; i < FLY.laserAirRings.length; i++) FLY.laserAirRings[i].m.visible = false;
+  if (FLY.laserHit) FLY.laserHit.visible = false;
+  if (FLY.laserHitCore) FLY.laserHitCore.visible = false;
+  if (FLY.laserHitRing) FLY.laserHitRing.visible = false;
+  const _lr = document.getElementById('aiLaserReticle');
+  if (_lr) _lr.classList.remove('show');
+  if (FLY._windG) FLY._windG.gain.value = 0;
+  if (FLY._subG) FLY._subG.gain.value = 0;
+}
+
 function setFly(on) {
-  if (on && window.YANT_POWER && window.YANT_POWER.state === 'offline') {
+  const _pwr = window.YANT_POWER;
+  if (on && _pwr && (_pwr.state === 'offline' || _pwr.power <= 0)) {
+    if (_pwr.power <= 0) { _pwr.power = 0; _pwr.state = 'offline'; _pwr.sputterT = 0; }
+    _shutdownAllFlyThrusters();
     if (typeof showBanner === 'function') showBanner('⚡ พลังงานชุดหมด! บินไม่ได้จนกว่ารีชาร์จครบ 100%', '#fb923c');
     if (typeof _playArmorSfx === 'function') { try { _playArmorSfx('recall_tick'); } catch (_) {} }
     return;
   }
+  const _af = window.getArmorFlightState();
+  if (_af.allBroken) FLY.armorLock = true;
+  if (FLY.armorLock && _af.allEquipped) FLY.armorLock = false;
+  if (on && FLY.armorLock) {
+    _shutdownAllFlyThrusters();
+    if (typeof showBanner === 'function') showBanner('🛡 เกราะยังประกอบไม่ครบ (' + _af.attached + '/' + _af.total + ') · รอสวมเต็มก่อนถึงจะบินได้', '#fb7185');
+    if (typeof _playArmorSfx === 'function') { try { _playArmorSfx('recall_tick'); } catch (_) {} }
+    return;
+  }
+  if (on && _af.thrustersOnline === 0) {
+    _shutdownAllFlyThrusters();
+    if (typeof showBanner === 'function') showBanner('⚠ ไอพ่นหลุดหมดทุกจุด! รอชิ้นส่วนเกราะประกอบกลับก่อนบิน', '#fb7185');
+    if (typeof _playArmorSfx === 'function') { try { _playArmorSfx('recall_tick'); } catch (_) {} }
+    return;
+  }
+  const _wasOn = !!FLY.on;
   if (on && !nanoState.suitEquipped) yantFlyWear(true);
   if (!FLY.g) buildFlyFX();
   FLY.on = on; FLY.landing = !on; FLY.hist = FLY.o = FLY.c = null;
   FLY.spin = FLY.punch = FLY.recoil = FLY.hitStop = FLY.flareT = FLY.nearFlash = 0;
   FLY.rollCd = FLY.nearCd = FLY.gndCd = 0;
-  FLY.lineFx.style.opacity = '0'; FLY.lineFx.style.opacity = '0';
-  FLY.heatFx.style.opacity = '0'; FLY.heatFx.style.opacity = '0';
-  FLY.flashFx.style.opacity = '0'; FLY.flashFx.style.opacity = '0';
-  FLY.flareFx.style.opacity = '0'; FLY.flareFx.style.opacity = '0';
-  FLY.nearEl.style.opacity = '0'; FLY.nearEl.style.opacity = '0';
+  FLY.lineFx.style.opacity = '0';
+  FLY.heatFx.style.opacity = '0';
+  FLY.flashFx.style.opacity = '0';
+  FLY.flareFx.style.opacity = '0';
+  FLY.nearEl.style.opacity = '0';
   FLY.J = null; FLY.slow = FLY.flash = 0; FLY._fxT = 0; FLY._hudT = 0; FLY._lastHud = ''; FLY._lastMood = -1;
   camera.up.set(0, 1, 0); FLY.k = {}; FLY.ramp = 0; FLY.tier = 0;
-  FLY.chip.textContent = on ? '⬇ เลิกบิน' : '🚀 บิน';
+  if (on) {
+    FLY.chip.textContent = '⬇ เลิกบิน';
+  } else if (FLY.armorLock && _af.total > 0) {
+    FLY.chip.textContent = '🛡 เกราะ ' + _af.attached + '/' + _af.total;
+  } else if (_pwr && _pwr.state === 'offline') {
+    FLY.chip.textContent = '⚡ ชาร์จ ' + Math.round(_pwr.power) + '%';
+  } else {
+    FLY.chip.textContent = '🚀 บิน';
+  }
   document.body.classList.toggle('flying', on); FLY.g.visible = on;
   FLY.ignited = !!on;
   FLY.awaitReignite = false;
@@ -14494,8 +14590,19 @@ function setFly(on) {
     if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, 0.45);
   }
   else {
-    if (FLY._windG) FLY._windG.gain.value = 0;
-    if (FLY._subG) FLY._subG.gain.value = 0;
+    _shutdownAllFlyThrusters();
+    if (_wasOn && typeof player !== 'undefined') {
+      const _hx = (FLY.v ? FLY.v.x : 0) * 0.22;
+      const _hz = (FLY.v ? FLY.v.z : 0) * 0.22;
+      const _hm = Math.hypot(_hx, _hz);
+      const _hc = _hm > 18 ? (18 / _hm) : 1;
+      player.vx = _hx * _hc;
+      player.vz = _hz * _hc;
+      player.vy = Math.min(0, (FLY.v ? FLY.v.y : 0) * 0.25);
+      player.onGround = false;
+      player.airMaxY = player.y;
+    }
+    if (FLY.v) FLY.v.set(0, 0, 0);
     player.root.rotation.set(0, player.heading, 0, 'XYZ');
     camera.fov = 58; camera.updateProjectionMatrix();
   }
@@ -14557,6 +14664,108 @@ function buildFlyFX() {
   const ag = new THREE.BufferGeometry(); FLY.arcPos = new Float32Array(arcCount * 6); ag.setAttribute('position', new THREE.BufferAttribute(FLY.arcPos, 3));
   FLY.arcs = new THREE.LineSegments(ag, new THREE.LineBasicMaterial({ color: 0xbfeaff, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending })); FLY.arcs.frustumCulled = false; FLY.arcs.visible = false; g.add(FLY.arcs);
   FLY.ribbon = ribbon;
+
+  // Ultra-detailed pooled ground-wash smoke, dust billows, embers & pressure rings (zero-GC!)
+  (function buildGroundWashFX() {
+    const smokeTex = cv(mob ? 128 : 256, mob ? 128 : 256, (x) => {
+      const W = x.canvas.width, H = x.canvas.height, c = W * 0.5;
+      x.clearRect(0, 0, W, H);
+      // 8 organic layered billowing puffs with subtle warm top-lit volume & cool dense underside
+      const puffs = [
+        [0.00, 0.00, 0.36, 226, 224, 218, 0.52],
+        [-0.16, -0.09, 0.27, 240, 236, 228, 0.42],
+        [0.17, -0.11, 0.25, 245, 241, 232, 0.40],
+        [-0.18, 0.12, 0.26, 178, 176, 174, 0.36],
+        [0.16, 0.14, 0.24, 168, 166, 164, 0.34],
+        [0.02, -0.18, 0.23, 250, 246, 238, 0.36],
+        [-0.04, 0.18, 0.22, 162, 160, 158, 0.30],
+        [0.00, 0.02, 0.19, 255, 252, 244, 0.34]
+      ];
+      for (let i = 0; i < puffs.length; i++) {
+        const pf = puffs[i];
+        const px = c + pf[0] * W, py = c + pf[1] * H, r = pf[2] * W;
+        const gr = x.createRadialGradient(px, py, r * 0.08, px, py, r);
+        gr.addColorStop(0.0, 'rgba(' + pf[3] + ',' + pf[4] + ',' + pf[5] + ',' + pf[6] + ')');
+        gr.addColorStop(0.55, 'rgba(' + (pf[3]-18) + ',' + (pf[4]-18) + ',' + (pf[5]-18) + ',' + (pf[6]*0.55).toFixed(3) + ')');
+        gr.addColorStop(1.0, 'rgba(150,150,150,0)');
+        x.fillStyle = gr;
+        x.beginPath(); x.arc(px, py, r, 0, Math.PI * 2); x.fill();
+      }
+    });
+    const emberTex = cv(64, 64, (x) => {
+      const gr = x.createRadialGradient(32, 32, 1, 32, 32, 30);
+      gr.addColorStop(0.0, 'rgba(255,255,255,1)');
+      gr.addColorStop(0.28, 'rgba(253,224,71,0.95)');
+      gr.addColorStop(0.62, 'rgba(249,115,22,0.55)');
+      gr.addColorStop(1.0, 'rgba(234,88,12,0)');
+      x.fillStyle = gr; x.fillRect(0, 0, 64, 64);
+    });
+    const ringTex = cv(mob ? 128 : 256, mob ? 128 : 256, (x) => {
+      const W = x.canvas.width, c = W * 0.5;
+      x.clearRect(0, 0, W, W);
+      const gr = x.createRadialGradient(c, c, c * 0.36, c, c, c * 0.98);
+      gr.addColorStop(0.00, 'rgba(255,255,255,0)');
+      gr.addColorStop(0.35, 'rgba(255,255,255,0.48)');
+      gr.addColorStop(0.50, 'rgba(226,232,240,0.72)');
+      gr.addColorStop(0.68, 'rgba(203,213,225,0.34)');
+      gr.addColorStop(0.86, 'rgba(255,255,255,0.18)');
+      gr.addColorStop(1.00, 'rgba(255,255,255,0)');
+      x.fillStyle = gr; x.beginPath(); x.arc(c, c, c, 0, Math.PI * 2); x.fill();
+      // Subtle radial blast streaks
+      x.save(); x.translate(c, c);
+      const stCnt = mob ? 20 : 36;
+      for (let i = 0; i < stCnt; i++) {
+        x.rotate((Math.PI * 2) / stCnt);
+        x.fillStyle = 'rgba(255,255,255,' + (0.08 + (i % 3) * 0.05) + ')';
+        x.fillRect(c * 0.44, -1.2, c * 0.42, 2.4);
+      }
+      x.restore();
+    });
+
+    const pCount = mob ? 48 : 84;
+    const puffs = Array.from({ length: pCount }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: smokeTex, color: 0xe7e5e4, transparent: true, opacity: 0,
+        depthWrite: false, rotation: Math.random() * Math.PI * 2
+      });
+      const sp = new THREE.Sprite(mat);
+      sp.visible = false;
+      scene.add(sp);
+      return { sp, mat, active: false, t: 0, dur: 1, vx: 0, vy: 0, vz: 0, vr: 0, s0: 1, s1: 4, baseOp: 0.5, floorY: 0, drag: 2.2 };
+    });
+
+    const eCount = mob ? 22 : 40;
+    const embers = Array.from({ length: eCount }, () => {
+      const mat = new THREE.SpriteMaterial({
+        map: emberTex, color: 0xfde047, transparent: true, opacity: 0,
+        blending: THREE.AdditiveBlending, depthWrite: false
+      });
+      const sp = new THREE.Sprite(mat);
+      sp.visible = false;
+      scene.add(sp);
+      return { sp, mat, active: false, t: 0, dur: 0.6, vx: 0, vy: 0, vz: 0, sz: 0.35, floorY: 0 };
+    });
+
+    const ringGeo = new THREE.PlaneGeometry(1, 1);
+    ringGeo.rotateX(-Math.PI / 2);
+    const innerRing = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      map: ringTex, color: 0xbae6fd, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide
+    }));
+    const outerRing = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({
+      map: ringTex, color: 0xd6d3d1, transparent: true, opacity: 0,
+      depthWrite: false, side: THREE.DoubleSide
+    }));
+    innerRing.visible = false; outerRing.visible = false;
+    innerRing.frustumCulled = false; outerRing.frustumCulled = false;
+    scene.add(innerRing); scene.add(outerRing);
+
+    FLY.gndWash = {
+      puffs, embers, innerRing, outerRing,
+      pIdx: 0, eIdx: 0, emitAcc: 0, emberAcc: 0,
+      slamPulse: 0, slamX: 0, slamY: 0, slamZ: 0
+    };
+  })();
 
   // Sleek thin twin contrails (only on Foot.L & Foot.R so the hero stays crystal-clear!)
   const N = FLY.N = mob ? 14 : 24;
@@ -15550,6 +15759,209 @@ function _flyWriteStrip(t, n, pxArr, pyArr, pzArr, camX, camY, camZ, isCore, tie
   t.geo.attributes.color.needsUpdate = true;
 }
 
+function _spawnGndSmokePuff(x, floorY, z, vx, vy, vz, s0, s1, dur, colorHex, baseOp) {
+  const gw = FLY.gndWash;
+  if (!gw) return;
+  const pf = gw.puffs[gw.pIdx];
+  gw.pIdx = (gw.pIdx + 1) % gw.puffs.length;
+  pf.active = true; pf.t = 0; pf.dur = dur;
+  pf.vx = vx; pf.vy = vy; pf.vz = vz;
+  pf.vr = (Math.random() - 0.5) * 2.4;
+  pf.s0 = s0; pf.s1 = s1;
+  pf.baseOp = baseOp;
+  pf.floorY = floorY;
+  pf.drag = 1.6 + Math.random() * 1.4;
+  pf.sp.position.set(x, floorY + 0.25 + s0 * 0.22, z);
+  pf.sp.scale.setScalar(s0);
+  pf.mat.color.setHex(colorHex);
+  pf.mat.rotation = Math.random() * Math.PI * 2;
+  pf.mat.opacity = 0;
+  pf.sp.visible = true;
+}
+
+function _spawnGndEmber(x, floorY, z, vx, vy, vz, sz, dur, colorHex) {
+  const gw = FLY.gndWash;
+  if (!gw) return;
+  const em = gw.embers[gw.eIdx];
+  gw.eIdx = (gw.eIdx + 1) % gw.embers.length;
+  em.active = true; em.t = 0; em.dur = dur;
+  em.vx = vx; em.vy = vy; em.vz = vz;
+  em.sz = sz; em.floorY = floorY;
+  em.sp.position.set(x, floorY + 0.14, z);
+  em.sp.scale.setScalar(sz);
+  em.mat.color.setHex(colorHex);
+  em.mat.opacity = 0.95;
+  em.sp.visible = true;
+}
+
+function _burstGroundWashSlam(x, floorY, z, slamSpd) {
+  const gw = FLY.gndWash;
+  if (!gw) return;
+  const power = Math.max(0.6, Math.min(2.2, slamSpd / 42));
+  const cnt = Math.min(gw.puffs.length, Math.round(18 + power * 14));
+  for (let i = 0; i < cnt; i++) {
+    const ang = (i / cnt) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+    const rad = (0.4 + Math.random() * 1.2) * power;
+    const spdR = (9 + Math.random() * 15) * power;
+    const col = (i % 5 === 0) ? 0xfef3c7 : ((i % 3 === 0) ? 0xd6d3d1 : 0xa8a29e);
+    _spawnGndSmokePuff(
+      x + Math.cos(ang) * rad, floorY, z + Math.sin(ang) * rad,
+      Math.cos(ang) * spdR, (1.8 + Math.random() * 4.5) * power, Math.sin(ang) * spdR,
+      1.1 + Math.random() * 0.8, (5.2 + Math.random() * 4.8) * power,
+      0.85 + Math.random() * 0.65, col, Math.min(0.85, 0.55 + power * 0.18)
+    );
+  }
+  const eCnt = Math.min(gw.embers.length, Math.round(10 + power * 8));
+  for (let i = 0; i < eCnt; i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spdE = (10 + Math.random() * 18) * power;
+    _spawnGndEmber(
+      x + Math.cos(ang) * 0.5, floorY, z + Math.sin(ang) * 0.5,
+      Math.cos(ang) * spdE, (4 + Math.random() * 9) * power, Math.sin(ang) * spdE,
+      0.24 + Math.random() * 0.28, 0.42 + Math.random() * 0.45,
+      i % 2 === 0 ? 0xfde047 : 0xfb923c
+    );
+  }
+  gw.slamPulse = 1.0;
+  gw.slamX = x; gw.slamY = floorY; gw.slamZ = z;
+}
+
+function _tickGroundWashFX(dt, active, px, py, pz, floorY, vx, vy, vz, spd, thrFrac, isBoost, isTurbo) {
+  const gw = FLY.gndWash;
+  if (!gw) return;
+  const alt = Math.max(0, py - floorY);
+  const prox = (active && thrFrac > 0.01 && alt < 21.0) ? Math.pow(1 - alt / 21.0, 1.32) * thrFrac : 0;
+  const throttle = isTurbo ? 1.85 : (isBoost ? 1.38 : (0.78 + Math.min(0.65, spd / 90)));
+
+  if (prox > 0.03) {
+    const emitRate = (14 + prox * 46) * throttle;
+    gw.emitAcc += emitRate * dt;
+    let guard = 0;
+    const hSpd = Math.hypot(vx, vz);
+    const dirX = hSpd > 1 ? vx / hSpd : 0;
+    const dirZ = hSpd > 1 ? vz / hSpd : 0;
+    while (gw.emitAcc >= 1 && guard < 10) {
+      gw.emitAcc -= 1; guard++;
+      const ang = Math.random() * Math.PI * 2;
+      const spreadR = 0.65 + (1 - prox) * 2.2 + Math.random() * 1.4;
+      // Push dust radially outward from under the jet, plus trailing rooster-tail wake when moving fast!
+      const blast = (6.0 + prox * 14.5 + Math.min(12, hSpd * 0.14)) * throttle;
+      const isWake = hSpd > 14 && Math.random() < 0.42;
+      const side = (Math.random() > 0.5 ? 1 : -1);
+      let sx = px + Math.cos(ang) * spreadR;
+      let sz = pz + Math.sin(ang) * spreadR;
+      let svx = Math.cos(ang) * blast;
+      let svz = Math.sin(ang) * blast;
+      let svy = 0.9 + Math.random() * (2.6 + prox * 2.8);
+      if (isWake) {
+        const back = 1.4 + Math.random() * 2.8;
+        const lat = side * (1.2 + Math.random() * 1.9);
+        sx = px - dirX * back - dirZ * lat;
+        sz = pz - dirZ * back + dirX * lat;
+        svx = -dirX * (4 + Math.random() * 6) - dirZ * side * (6 + Math.random() * 8) * throttle;
+        svz = -dirZ * (4 + Math.random() * 6) + dirX * side * (6 + Math.random() * 8) * throttle;
+        svy = 2.0 + Math.random() * 4.2;
+      }
+      const col = isTurbo ? (Math.random() < 0.32 ? 0xfdba74 : (Math.random() < 0.5 ? 0xfef3c7 : 0xcbd5e1))
+        : (isBoost ? (Math.random() < 0.22 ? 0xe0f2fe : 0xe7e5e4)
+        : (Math.random() < 0.45 ? 0xe7e5e4 : (Math.random() < 0.5 ? 0xd6d3d1 : 0xa8a29e)));
+      const s0 = (0.75 + Math.random() * 0.85) * (0.7 + prox * 0.65);
+      const s1 = (3.4 + Math.random() * 3.8 + (isWake ? 1.8 : 0)) * (0.75 + prox * 0.6) * (isTurbo ? 1.28 : 1.0);
+      _spawnGndSmokePuff(sx, floorY, sz, svx, svy, svz, s0, s1, 0.72 + Math.random() * 0.62, col, Math.min(0.76, 0.28 + prox * 0.46));
+    }
+
+    // Flying sparks / hot embers / grit kicked off the ground when super close (< 9m)
+    if (alt < 9.5) {
+      const eProx = Math.pow(1 - alt / 9.5, 1.25) * thrFrac;
+      gw.emberAcc += (8 + eProx * 26) * throttle * dt;
+      let eg = 0;
+      while (gw.emberAcc >= 1 && eg < 5) {
+        gw.emberAcc -= 1; eg++;
+        const ang = Math.random() * Math.PI * 2;
+        const spE = (8 + Math.random() * 14) * throttle;
+        _spawnGndEmber(
+          px + Math.cos(ang) * (0.5 + Math.random() * 1.2), floorY, pz + Math.sin(ang) * (0.5 + Math.random() * 1.2),
+          Math.cos(ang) * spE, 2.2 + Math.random() * 5.8, Math.sin(ang) * spE,
+          0.16 + Math.random() * 0.22, 0.34 + Math.random() * 0.36,
+          isTurbo ? 0xfb923c : (isBoost ? 0x7dd3fc : 0xfde68a)
+        );
+      }
+    }
+
+    // Dual concentric dynamic ground pressure rings hugging the ground directly underneath
+    const pulse = 0.92 + Math.sin(performance.now() * 0.018) * 0.08;
+    const baseR = (4.8 + (1 - prox) * 4.5 + (isTurbo ? 4.2 : isBoost ? 2.2 : 0)) * pulse;
+    gw.innerRing.visible = true;
+    gw.innerRing.position.set(px, floorY + 0.11, pz);
+    gw.innerRing.scale.setScalar(baseR * 0.68);
+    gw.innerRing.rotation.y += dt * (isTurbo ? 6.5 : 3.2);
+    gw.innerRing.material.color.setHex(isTurbo ? 0xfb923c : (isBoost ? 0xfde047 : 0x7dd3fc));
+    gw.innerRing.material.opacity = Math.min(0.68, prox * (isTurbo ? 0.68 : 0.48));
+
+    gw.outerRing.visible = true;
+    gw.outerRing.position.set(px, floorY + 0.08, pz);
+    gw.outerRing.scale.setScalar(baseR * 1.45 + (gw.slamPulse > 0 ? (1 - gw.slamPulse) * 14 : 0));
+    gw.outerRing.rotation.y -= dt * 1.9;
+    gw.outerRing.material.opacity = Math.min(0.62, prox * 0.45 + gw.slamPulse * 0.35);
+  } else if (gw.slamPulse > 0.02) {
+    gw.innerRing.visible = true;
+    gw.innerRing.position.set(gw.slamX, gw.slamY + 0.12, gw.slamZ);
+    gw.innerRing.scale.setScalar(4 + (1 - gw.slamPulse) * 18);
+    gw.innerRing.material.color.setHex(0xfde047);
+    gw.innerRing.material.opacity = gw.slamPulse * 0.65;
+    gw.outerRing.visible = true;
+    gw.outerRing.position.set(gw.slamX, gw.slamY + 0.08, gw.slamZ);
+    gw.outerRing.scale.setScalar(6 + (1 - gw.slamPulse) * 26);
+    gw.outerRing.material.opacity = gw.slamPulse * 0.48;
+  } else {
+    gw.innerRing.visible = false;
+    gw.outerRing.visible = false;
+  }
+  if (gw.slamPulse > 0) gw.slamPulse = Math.max(0, gw.slamPulse - dt * 1.8);
+
+  // Update billowing dust cloud pool
+  for (let i = 0; i < gw.puffs.length; i++) {
+    const pf = gw.puffs[i];
+    if (!pf.active) continue;
+    pf.t += dt;
+    const u = pf.t / pf.dur;
+    if (u >= 1) { pf.active = false; pf.sp.visible = false; continue; }
+    const damp = Math.exp(-pf.drag * dt);
+    pf.vx *= damp; pf.vz *= damp;
+    pf.vy *= Math.exp(-1.1 * dt);
+    pf.sp.position.x += pf.vx * dt;
+    pf.sp.position.y += pf.vy * dt;
+    pf.sp.position.z += pf.vz * dt;
+    if (pf.sp.position.y < pf.floorY + 0.25) pf.sp.position.y = pf.floorY + 0.25;
+    pf.mat.rotation += pf.vr * dt;
+    const sz = pf.s0 + (pf.s1 - pf.s0) * (1 - Math.pow(1 - u, 2.2));
+    pf.sp.scale.setScalar(sz);
+    const fadeIn = Math.min(1, u / 0.14);
+    const fadeOut = Math.pow(1 - u, 1.55);
+    pf.mat.opacity = pf.baseOp * fadeIn * fadeOut;
+  }
+
+  // Update flying sparks / grit embers pool
+  for (let i = 0; i < gw.embers.length; i++) {
+    const em = gw.embers[i];
+    if (!em.active) continue;
+    em.t += dt;
+    const u = em.t / em.dur;
+    if (u >= 1) { em.active = false; em.sp.visible = false; continue; }
+    em.vy -= 26 * dt;
+    em.sp.position.x += em.vx * dt;
+    em.sp.position.y += em.vy * dt;
+    em.sp.position.z += em.vz * dt;
+    if (em.sp.position.y < em.floorY + 0.1) {
+      em.sp.position.y = em.floorY + 0.1;
+      em.vy = Math.abs(em.vy) * 0.35;
+      em.vx *= 0.72; em.vz *= 0.72;
+    }
+    em.sp.scale.setScalar(em.sz * (1 - u * 0.65));
+    em.mat.opacity = (1 - u) * 0.95;
+  }
+}
+
 function flyTick(dt) {
   if (FLY.rings) {
     for (const r of FLY.rings) {
@@ -15561,7 +15973,7 @@ function flyTick(dt) {
       if (r.t >= 1) r.m.visible = false;
     }
   }
-  if (!FLY.on) { if (FLY.landing) { player.airMaxY = player.y; if (player.onGround) FLY.landing = false; } return; }
+  if (!FLY.on) { _tickGroundWashFX(dt, false, player.x || 0, player.y || 0, player.z || 0, player.groundY || 0, 0, 0, 0, 0, 0, false, false); if (FLY.landing) { if (player.y > player.airMaxY) player.airMaxY = player.y; if (player.onGround) FLY.landing = false; } return; }
   const mob = typeof isMobile !== 'undefined' && isMobile;
   const realDt = dt;
   // Crisp short hit-stop freeze on Mach barrier breakthrough!
@@ -15572,119 +15984,158 @@ function flyTick(dt) {
   FLY.t += dt; FLY.hitCd -= realDt; FLY.nearCd -= realDt; FLY.gndCd -= realDt; FLY.rollCd = Math.max(0, FLY.rollCd - realDt);
   const cp = Math.cos(cam.pitch), look = _flyA.set(-Math.sin(cam.yaw) * cp, -Math.sin(cam.pitch), -Math.cos(cam.yaw) * cp);
   // Check live status of every thruster's armor piece -> dead thrusters lose flame & cause real imbalance!
+  const _af = window.getArmorFlightState();
+  if (_af.allBroken) FLY.armorLock = true;
+  if (FLY.armorLock && _af.allEquipped) FLY.armorLock = false;
   const _aSys = window.__armorSys;
-  let _onlineCnt = 6, _leftOk = 0, _rightOk = 0, _backOk = true;
+  let _onlineCnt = 6, _leftOk = 0, _rightOk = 0, _footOk = 2, _wristOk = 2, _backOk = true;
+  let _wristL = true, _wristR = true, _footL = true, _footR = true;
   if (_aSys && Array.isArray(_aSys.pieces) && FLY.jets) {
-    _onlineCnt = 0;
+    _onlineCnt = 0; _footOk = 0; _wristOk = 0;
     for (let j = 0; j < FLY.jets.length; j++) {
       const jt = FLY.jets[j];
       const pc = _aSys.pieces.find((x) => x.id === jt.pieceId);
       const ok = !pc || pc.state === 'attached';
       jt.online = ok;
+      jt.sputter = 0;
+      jt.overload = 0;
       if (ok) {
         _onlineCnt++;
         if (jt.xSide > 0) _leftOk++; else _rightOk++;
-      } else if (jt.pieceId === 'back') {
-        _backOk = false;
+        if (jt.pieceId === 'foot_L' || jt.pieceId === 'foot_R') _footOk++;
+        if (jt.pieceId === 'wrist_L' || jt.pieceId === 'wrist_R') _wristOk++;
+      } else {
+        if (jt.pieceId === 'back') _backOk = false;
+        else if (jt.pieceId === 'wrist_L') _wristL = false;
+        else if (jt.pieceId === 'wrist_R') _wristR = false;
+        else if (jt.pieceId === 'foot_L') _footL = false;
+        else if (jt.pieceId === 'foot_R') _footR = false;
       }
     }
   } else if (FLY.jets) {
     _leftOk = 3; _rightOk = 3;
-    for (let j = 0; j < FLY.jets.length; j++) FLY.jets[j].online = true;
+    for (let j = 0; j < FLY.jets.length; j++) { FLY.jets[j].online = true; FLY.jets[j].sputter = 0; FLY.jets[j].overload = 0; }
   }
+  const _missingCnt = 6 - _onlineCnt;
+  const _wristAsym = (_wristL ? 1 : 0) - (_wristR ? 1 : 0); // +1 = R missing, -1 = L missing
+  const _footAsym = (_footL ? 1 : 0) - (_footR ? 1 : 0);
+  // Coupled manifold stress: remaining thrusters overwork & destabilize when any thruster detaches!
+  if (_missingCnt > 0 && FLY.jets) {
+    const _baseStress = (_missingCnt / 5) * 0.65 + (_backOk ? 0 : 0.35);
+    for (let j = 0; j < FLY.jets.length; j++) {
+      const jt = FLY.jets[j];
+      if (!jt.online) continue;
+      let ov = _baseStress;
+      // Opposite-side thruster compensates harder when its partner detaches!
+      if ((jt.pieceId === 'wrist_R' && !_wristL) || (jt.pieceId === 'wrist_L' && !_wristR)) ov += 0.48;
+      if ((jt.pieceId === 'foot_R' && !_footL) || (jt.pieceId === 'foot_L' && !_footR)) ov += 0.42;
+      if ((jt.pieceId === 'wrist_L' || jt.pieceId === 'wrist_R') && !_backOk) ov += 0.25;
+      jt.overload = Math.min(1.0, ov);
+      // Higher missing count introduces intermittent cross-feed flicker/sputter on remaining jets
+      if (_missingCnt >= 2) {
+        const _flk = Math.sin(FLY.t * (18 + j * 4.7) + j * 2.1) * Math.cos(FLY.t * 9.3 + j);
+        jt.sputter = _flk > (0.62 - _missingCnt * 0.08) ? (0.35 + jt.overload * 0.55) : 0;
+      } else if (jt.overload > 0.45) {
+        const _flk = Math.sin(FLY.t * (22 + j * 3.1) + j * 1.4);
+        jt.sputter = _flk > 0.58 ? 0.35 : 0;
+      }
+    }
+  }
+  // Store zone loss summary for HUD callouts
+  FLY._missSummary = '';
+  if (_missingCnt > 0) {
+    const _parts = [];
+    if (!_wristL) _parts.push('มือซ้าย');
+    if (!_wristR) _parts.push('มือขวา');
+    if (!_footL) _parts.push('เท้าซ้าย');
+    if (!_footR) _parts.push('เท้าขวา');
+    if (!_backOk) _parts.push('ไอพ่นหลัง');
+    FLY._missSummary = _parts.join('+');
+  }
+  FLY._jetsOnline = _onlineCnt;
+
+  // Bug fix 1: Full armor break or all thrusters detached -> shut off thrusters & disable flight until armor is fully equipped!
+  if (FLY.armorLock || _onlineCnt === 0) {
+    setFly(false);
+    if (typeof showBanner === 'function') {
+      showBanner(FLY.armorLock ? '🛡 เกราะแตกหมด! ปิดไอพ่นและการบินจนกว่าเกราะจะสวมครบ' : '⚠ ไอพ่นหลุดหมดทุกจุด! ปิดระบบการบินชั่วคราว', '#fb7185');
+    }
+    return;
+  }
+
+  // Bug fix 3: Energy depleted -> shut off thrusters AND disable flight completely (not just visual effects)!
   const _pwrSys = window.YANT_POWER;
-  const _pwrOk = !_pwrSys || _pwrSys.state === 'online';
-  // Pressing "ขึ้น" mid-air re-ignites thrusters ONLY after power recovered to 100% mid-fall!
-  if (_pwrOk && FLY.awaitReignite) {
-    if (k.up) {
-      FLY.awaitReignite = false;
-      FLY.ignited = true;
-      v.y = Math.max(v.y, 28);
-      FLY.punch = 1.25;
-      FLY.recoil = 1.1;
-      FLY.flash = 0.55;
-      FLY.flareT = 0.9;
-      if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, 1.2);
-      if (typeof showBanner === 'function') showBanner('🔥 จุดไอพ่นกลางอากาศสำเร็จ! บินต่อได้เลย', '#fde047');
-      if (typeof _playArmorSfx === 'function') { try { _playArmorSfx('helmet_on'); } catch (_) {} }
-    } else {
-      if (FLY.jets) {
-        for (let j = 0; j < FLY.jets.length; j++) { FLY.jets[j].online = false; FLY.jets[j].sputter = 0; }
-      }
-      FLY._jetsOnline = 0;
-      v.y -= 18 * dt; // continue gentle glide-fall until user presses "ขึ้น"
-    }
+  if (_pwrSys && _pwrSys.power <= 0 && _pwrSys.state !== 'offline') {
+    _pwrSys.power = 0;
+    _pwrSys.state = 'offline';
+    _pwrSys.sputterT = 0;
+    _pwrSys.lastZoneMask = 0;
   }
-  let _sputOnline = 0, _sputAsym = 0;
-  if (!_pwrOk && FLY.jets) {
-    const _spT = (_pwrSys.sputterT || 0);
-    if (_spT > 0) {
-      // Staggered alternating thruster sputter across all 6 jets before dying completely!
-      _pwrSys.sputterT = Math.max(0, _spT - realDt);
-      const _life = _pwrSys.sputterT / 1.85; // 1 -> 0
-      const _now = FLY.t * 14.0;
-      for (let j = 0; j < FLY.jets.length; j++) {
-        const jt = FLY.jets[j];
-        const attached = jt.online; // respect broken armor pieces too
-        if (!attached) { jt.sputter = 0; continue; }
-        const phase = j * 1.93 + Math.sin(_now * 0.41 + j * 1.1) * 1.8;
-        const pulse = Math.sin(_now * (1.05 + j * 0.17) + phase);
-        const thresh = 0.92 - _life * 1.15; // fires often at start, sparser near death
-        const firing = pulse > thresh;
-        jt.online = firing;
-        jt.sputter = firing ? (0.35 + _life * 0.65) : 0;
-        if (firing) {
-          _sputOnline++;
-          _sputAsym += (jt.xSide > 0 ? 1 : -1);
-        }
-      }
-      // Visible sputter kick/wobble as alternating jets pop
-      if (_sputOnline > 0) {
-        const kick = (_sputAsym * 0.08 + Math.sin(FLY.t * 28) * 0.04) * _life;
-        cam.yaw += kick * realDt * 2.2;
-        v.y += Math.max(0, _sputOnline * 2.6 * _life) * realDt;
-      }
-    } else {
-      for (let j = 0; j < FLY.jets.length; j++) {
-        FLY.jets[j].online = false;
-        FLY.jets[j].sputter = 0;
-      }
-    }
-  } else if (FLY.jets) {
-    for (let j = 0; j < FLY.jets.length; j++) FLY.jets[j].sputter = 0;
+  const _pwrOk = !_pwrSys || (_pwrSys.state === 'online' && _pwrSys.power > 0);
+  if (!_pwrOk) {
+    setFly(false);
+    if (typeof showBanner === 'function') showBanner('⚡ พลังงานหมด! ปิดไอพ่นและการบินจนกว่ารีชาร์จครบ 100%', '#fb923c');
+    return;
   }
-  FLY._jetsOnline = _pwrOk ? _onlineCnt : _sputOnline;
-  const _thrustMul = _pwrOk ? (Math.max(0.28, _onlineCnt / 6) * (_backOk ? 1.0 : 0.72)) : 0.0;
-  const _asym = _pwrOk ? ((_leftOk - _rightOk) / 3) : (_sputAsym * 0.35);
-  const boost = _pwrOk && (k.boost || k.turbo), fw = _pwrOk ? -joy.y : 0, sd = _pwrOk ? joy.x : 0;
-  FLY.ramp = boost ? Math.min(1, FLY.ramp + dt * (k.turbo ? 0.14 : 0.22)) : Math.max(0, FLY.ramp - dt * 0.55);
+
+  // Bug fix 2: Compute spd BEFORE asymmetric imbalance checks (fixes TDZ ReferenceError when spd was declared later!)
+  let spd = v.length();
+  // Coupled thrust & momentum loss: each missing thruster reduces net vector alignment & weakens other thrusters!
+  const _alignPenalty = 1.0 - _missingCnt * 0.065 - (Math.abs(_wristAsym) * 0.08) - (Math.abs(_footAsym) * 0.06);
+  const _thrustMul = Math.max(0.08, (_onlineCnt / 6) * (_backOk ? 1.0 : 0.62) * Math.max(0.35, _alignPenalty));
+  const _asym = (_leftOk - _rightOk) / 3;
+  const boost = (k.boost || k.turbo), fw = -joy.y, sd = joy.x;
+  FLY.ramp = boost ? Math.min(1, FLY.ramp + dt * (k.turbo ? 0.14 : 0.22) * Math.max(0.42, _thrustMul)) : Math.max(0, FLY.ramp - dt * (0.55 + _missingCnt * 0.12));
   const e = FLY.ramp * FLY.ramp * (3 - 2 * FLY.ramp);
   const turboThrust = k.turbo ? (185 + e * 1120) : 0; // gradual climb all the way to Mach 20 (~2000 m/s)!
   v.addScaledVector(look, (fw * (boost ? 48 + e * 220 : 34) + (boost ? 34 + e * 110 : 0) + turboThrust) * _thrustMul * dt);
-  // Real asymmetric thrust torque & wobble when a thruster armor piece falls off!
-  if (Math.abs(_asym) > 0.01 && (boost || spd > 10)) {
-    const torque = _asym * (boost ? 24 : 11) * dt;
+  // 1) Overall left/right asymmetric thrust torque, yaw pull & roll instability
+  const _asymScale = (boost ? 1.05 : 0.62) * Math.max(0.50, Math.min(1.55, spd / 24));
+  if (Math.abs(_asym) > 0.01) {
+    const torque = _asym * 30 * _asymScale * dt;
     v.x += Math.cos(cam.yaw) * torque;
     v.z -= Math.sin(cam.yaw) * torque;
-    cam.yaw += _asym * (boost ? 0.36 : 0.14) * dt;
+    const _wobble = Math.sin(FLY.t * 11.5) * Math.abs(_asym) * 0.18;
+    cam.yaw += (_asym * 0.48 * _asymScale + _wobble) * dt;
+    if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, Math.min(0.22, Math.abs(_asym) * 0.10));
   }
-  if (!_backOk && (boost || spd > 15)) {
-    v.y -= 10 * dt; // missing dorsal thruster pitches nose down gently!
+  // 2) Hand thruster loss: severe steering pull, pitch instability & horizontal momentum bleed!
+  if (_wristAsym !== 0) {
+    const _wTorque = _wristAsym * (boost ? 22 : 12) * dt;
+    v.x += Math.cos(cam.yaw) * _wTorque;
+    v.z -= Math.sin(cam.yaw) * _wTorque;
+    cam.yaw += _wristAsym * (boost ? 0.34 : 0.19) * dt;
+    cam.pitch = Math.max(-1.18, Math.min(1.28, cam.pitch + Math.sin(FLY.t * 9.5) * 0.055 * dt * (boost ? 1.6 : 1.0)));
+    // Momentum bleed from misaligned steering thrust
+    v.multiplyScalar(Math.max(0.88, 1 - (boost ? 0.28 : 0.16) * dt));
+  } else if (_wristOk === 0) {
+    // Both hands lost -> severe pitch/yaw wander
+    cam.yaw += Math.sin(FLY.t * 6.8) * 0.32 * dt;
+    v.multiplyScalar(Math.max(0.86, 1 - 0.32 * dt));
   }
-  v.x += Math.cos(cam.yaw) * sd * 30 * dt; v.z -= Math.sin(cam.yaw) * sd * 30 * dt;
-  if (_pwrOk) v.y += ((k.up ? 1 : 0) - (k.down ? 1 : 0)) * 38 * dt;
-  else {
-    v.y -= (_pwrSys && _pwrSys.sputterT > 0 ? 9 : 22) * dt; // sputter slows fall slightly, then drops
-    const _gFloor = (typeof groundYAt === 'function' ? groundYAt(p.x, p.z) : 0) + 1.2;
-    if (p.y <= _gFloor && (!_pwrSys || _pwrSys.sputterT <= 0.1)) {
-      p.y = _gFloor;
-      player.x = p.x; player.y = _gFloor - 1.2; player.z = p.z;
-      setFly(false);
-      return;
+  // 3) Back wing pack loss: nose-down droop, sink & heavy momentum loss
+  if (!_backOk) {
+    v.y -= (boost ? 18 : 11) * dt;
+    v.multiplyScalar(Math.max(0.86, 1 - (boost ? 0.30 : 0.18) * dt));
+  }
+  // 4) Foot thruster loss: uneven vertical lift, hip wobble & sink on missing side
+  if (_footOk < 2) {
+    const _missFoot = 2 - _footOk;
+    v.y -= (_missFoot * (boost ? 9.5 : 6.0) + Math.sin(FLY.t * 13.5) * _missFoot * 5.8) * dt;
+    if (_footAsym !== 0) {
+      const _fSide = _footAsym * (boost ? 14 : 7.5) * dt;
+      v.x += Math.cos(cam.yaw) * _fSide;
+      v.z -= Math.sin(cam.yaw) * _fSide;
     }
   }
+  // Cumulative momentum drag when multiple thrusters are off
+  if (_missingCnt > 0) {
+    v.multiplyScalar(Math.max(0.84, 1 - _missingCnt * 0.055 * dt));
+  }
+  const _strafeMul = _onlineCnt / 6;
+  v.x += Math.cos(cam.yaw) * sd * 30 * _strafeMul * dt; v.z -= Math.sin(cam.yaw) * sd * 30 * _strafeMul * dt;
+  v.y += ((k.up ? 1 : 0) - (k.down ? 1 : 0)) * (k.down && (k.boost || k.turbo) ? 68 : 38) * _thrustMul * dt;
   const coast = !boost && Math.hypot(joy.x, joy.y) < 0.1;
-  let spd = v.length();
   // Realistic atmospheric density curve: full drag at sea level -> near-zero drag in outer space!
   const airRho = Math.max(0.02, Math.min(1.0, Math.exp(-Math.max(0, p.y) / 3400)));
   const isSpace = p.y >= 9500;
@@ -15732,13 +16183,14 @@ function flyTick(dt) {
     else if (dMin === dB) { p.z = hit.minZ - pad; v.z = -Math.max(12, Math.abs(v.z) * 0.35); }
     else { p.z = hit.maxZ + pad; v.z = Math.max(12, Math.abs(v.z) * 0.35); }
     v.y = Math.max(v.y, 18);
-    if (spd > 30 && FLY.hitCd <= 0) {
-      FLY.hitCd = 1.2;
+    if (spd > 12 && FLY.hitCd <= 0) {
+      FLY.hitCd = 0.42;
       try {
-        const _imp = _isTouchPerf ? 4 : (spd > 90 ? 6 : 4);
+        const _imp = spd > 90 ? 10 : (spd > 45 ? 7 : 5);
         breakYantArmorOnHit(_imp, p.x, p.y + 1.2, p.z);
       } catch (_) {}
-      cam.shake = 0.35;
+      cam.shake = Math.max(cam.shake || 0, Math.min(0.65, 0.25 + spd * 0.004));
+      if (typeof showBanner === 'function') showBanner('💥 ชนตึกแรงๆ! เกราะหลุดกระเด็น!', '#fde047');
     }
     break;
   }
@@ -15751,10 +16203,27 @@ function flyTick(dt) {
   }
 
   const floor = getSupportY(p.x, p.z, p.y, p.y);
+  // Hard Ground Slam / Dive-Crash -> shatters armor pieces & triggers huge billowing dust burst!
+  const _slamImpactSpd = Math.max(-v.y, (look.y < -0.4 && spd > 28) ? spd * 0.62 : 0);
+  if (p.y <= floor + 0.55 && _slamImpactSpd > 16 && FLY.hitCd <= 0) {
+    FLY.hitCd = 0.45;
+    const _slamCnt = _slamImpactSpd > 85 ? 11 : (_slamImpactSpd > 45 ? 8 : 5);
+    try { breakYantArmorOnHit(_slamCnt, p.x, floor + 0.18, p.z); } catch (_) {}
+    _burstGroundWashSlam(p.x, floor, p.z, _slamImpactSpd);
+    if (typeof spawnGroundShock === 'function') {
+      spawnGroundShock(p.x, p.z, _slamImpactSpd > 60 ? 0xfb923c : 0xfde047, 7.5 + Math.min(18, _slamImpactSpd * 0.18), 0.48);
+    }
+    FLY.recoil = Math.max(FLY.recoil || 0, 0.75);
+    if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, Math.min(0.85, 0.28 + _slamImpactSpd * 0.008));
+    if (typeof showBanner === 'function') showBanner('💥 พุ่งชนพื้นแรงๆ! เกราะหลุดกระเด็น!', '#fde047');
+    v.y = Math.max(8, Math.abs(v.y) * 0.28);
+  }
   if (p.y < floor + 0.1) { p.y = floor + 0.1; v.y = Math.max(0, v.y); }
-  // Ground dust wake shockwave when flying low past Mach 0.9
+  // Ultra-detailed ground-wash smoke, dust billows, embers & pressure rings when skimming low!
+  _tickGroundWashFX(realDt, true, p.x, p.y, p.z, floor, v.x, v.y, v.z, spd, _onlineCnt / 6, !!k.boost, !!k.turbo);
+  // Extra shockwave ring when flying low past Mach 0.9
   if (spd > 90 && p.y < floor + 22 && FLY.gndCd <= 0 && typeof spawnGroundShock === 'function') {
-    FLY.gndCd = 0.26;
+    FLY.gndCd = 0.22;
     spawnGroundShock(p.x, p.z, spd >= 500 ? 0xfb923c : 0xe2e8f0, 8.5 + spd * 0.015, 0.42);
   }
   // Solid sphere collision with planets & moons in space!
@@ -15793,7 +16262,7 @@ function flyTick(dt) {
   const accel = Math.max(-1.4, Math.min(1.4, (spd - o.spd) / Math.max(dt, 0.001) / 145)); o.spd = spd;
   // Dynamic underdamped flight springs -> visible overshoot, inertia & momentum on turns/boost/brake!
   [o.pitch, o.vp] = spring(o.pitch, o.vp, s * (Math.PI / 2 - climb) - accel * 0.22, 36, 6.4);
-  const _imbalRoll = _asym * 0.52 + (Math.abs(_asym) > 0.01 ? Math.sin(FLY.t * 14) * 0.11 * Math.abs(_asym) : 0);
+  const _imbalRoll = _asym * 0.72 + _wristAsym * 0.28 + _footAsym * 0.22 + (_missingCnt > 0 ? Math.sin(FLY.t * (12 + _missingCnt * 2.2)) * (0.09 + _missingCnt * 0.035) : 0);
   const wantBank = Math.max(-1.42, Math.min(1.42, -turn * 3.8 - sd * 1.15 + _imbalRoll));
   [o.roll, o.vr] = spring(o.roll, o.vr, wantBank * (0.35 + s * 0.65), 28, 5.4);
   [o.g, o.vg] = spring(o.g, o.vg, accel, 38, 6.0);
@@ -15895,7 +16364,7 @@ function flyTick(dt) {
   const torsoVibX = lb * (Math.sin(FLY.t * 64) * 0.045 + (FLY._laserRecoilKick || 0) * 0.09);
   const torsoVibY = lb * (Math.cos(FLY.t * 82) * 0.032);
   rotBone(B.Abdomen, -drag * 0.24 + ripple - torsoVibX * 0.8, bendTurn * 0.75 + torsoVibY * 0.6, bendTurn * 0.42);
-  rotBone(B.Chest, -drag * 0.28 - s * 0.14 - ripple - torsoVibX * 1.25, bendTurn * 1.15 - torsoVibY * 0.85, -o.roll * 0.28 + lb * Math.sin(FLY.t * 91) * 0.025);
+  rotBone(B.Chest, -drag * 0.28 - s * 0.14 - ripple - torsoVibX * 1.25 + (!_backOk ? 0.16 : 0), bendTurn * 1.15 - torsoVibY * 0.85 + _wristAsym * 0.18, -o.roll * 0.28 + _footAsym * 0.12 + lb * Math.sin(FLY.t * 91) * 0.025);
   root.updateMatrixWorld(true);
   if (B.Head) {
     const fwd = _flyC.set(0, 0, 1).applyQuaternion(_flyQ), want = _flyD.copy(va).multiplyScalar(s).addScaledVector(fwd, 1 - s).normalize();
@@ -15980,7 +16449,17 @@ function flyTick(dt) {
   if (FLY.laserBeam) {
     if (fireLaser) {
       const _stL = (typeof window.getActiveSuitStats === 'function') ? window.getActiveSuitStats() : { laserDmgMul: 1, laserDrainMul: 1, lifesteal: 0 };
-      if (window.YANT_POWER) window.YANT_POWER.power = Math.max(0, window.YANT_POWER.power - 13.5 * _stL.laserDrainMul * realDt);
+      if (window.YANT_POWER) {
+        window.YANT_POWER.power = Math.max(0, window.YANT_POWER.power - 13.5 * _stL.laserDrainMul * realDt);
+        if (window.YANT_POWER.power <= 0) {
+          window.YANT_POWER.state = 'offline';
+          window.YANT_POWER.sputterT = 0;
+          window.YANT_POWER.lastZoneMask = 0;
+          setFly(false);
+          if (typeof showBanner === 'function') showBanner('⚡ พลังงานหมด! ปิดไอพ่นและการบินจนกว่ารีชาร์จครบ 100%', '#fb923c');
+          return;
+        }
+      }
       const lO = FLY._lOrigin, lD = FLY._lDir, lT = FLY._lTarget;
       if (B['Wrist.R']) B['Wrist.R'].getWorldPosition(lO);
       else lO.set(p.x, p.y + 1.2, p.z);
@@ -16282,7 +16761,8 @@ function flyTick(dt) {
     jt.core.m.visible = true;
     const at = jt.sp.position; B[jt.bone].getWorldPosition(at);
     if (jt.side) at.add(_flyC.set(jt.side * 0.15, 0, -0.28).applyQuaternion(_flyQ));
-    const bend = sway('jet' + n, 0, -1, 0, 18, 3.6, 1.8), L = len * (jt.side ? 1.25 : 0.98) * (jt.sputter > 0 ? (0.45 + jt.sputter * 0.55) : 1.0);
+    const _ovMul = jt.overload > 0 ? (1.0 + jt.overload * (0.28 + Math.sin(FLY.t * (24 + n * 5.2)) * 0.24)) : 1.0;
+    const bend = sway('jet' + n, jt.overload > 0 ? Math.sin(FLY.t * 21 + n) * 0.22 * jt.overload : 0, -1, 0, 18, 3.6, 1.8 + (jt.overload || 0) * 2.4), L = len * (jt.side ? 1.25 : 0.98) * _ovMul * (jt.sputter > 0 ? (0.38 + jt.sputter * 0.45) : 1.0);
     // Real inertial curvature: flames trail smoothly behind emitter velocity & G-force!
     const vLag = Math.min(0.65, spd * 0.0028);
     const bx = (bend.x - down.x) * 2.15 - G.x * 0.0075 - vd.x * vLag;
@@ -16299,8 +16779,12 @@ function flyTick(dt) {
     _flyWriteStrip(jt.core, JN, ptX, ptY, ptZ, camX, camY, camZ, true, tier, FLY.ramp, -1, useDiamond, FLY.t);
     if (jt.sputter > 0) {
       const spf = jt.sputter;
-      jt.sp.scale.setScalar(0.18 + spf * 0.34);
-      jt.sp.material.color.setHex(Math.random() > 0.45 ? 0xfb923c : 0xfde047);
+      jt.sp.scale.setScalar(0.18 + spf * 0.42);
+      jt.sp.material.color.setHex(Math.random() > 0.4 ? 0xfb923c : 0xfde047);
+    } else if (jt.overload > 0.35) {
+      const ov = jt.overload;
+      jt.sp.scale.setScalar(0.32 + FLY.ramp * 0.28 + ov * (0.14 + Math.sin(FLY.t * 32 + n) * 0.08));
+      jt.sp.material.color.setHex(ov > 0.72 ? 0xfb923c : 0xfde047);
     } else {
       jt.sp.scale.setScalar(0.28 + FLY.ramp * 0.28);
       jt.sp.material.color.setHex(tier >= 5 ? 0xfdba74 : (tier >= 4 ? 0xfde68a : 0x7dd3fc));
@@ -17565,18 +18049,28 @@ function flyTick(dt) {
         if (!player.onGround && fallHeight > 0.8) {
           const imp = Math.min(1, fallHeight / 14.0);
           player.springVy -= Math.min(3.5, imp * 4.0);
-          if (fallHeight >= 7.0) {
+          const _hitVy = Math.abs(player.prevVy || 0);
+          const _isFlyDrop = (typeof FLY !== 'undefined' && !!FLY.landing);
+          if (fallHeight >= 1.8 || _hitVy >= 8.5 || (_isFlyDrop && fallHeight >= 1.2)) {
             if (typeof breakYantArmorOnHit === 'function') {
-              const cnt = fallHeight >= 15.0 ? 7 : 4;
+              const cnt = (fallHeight >= 12.0 || _hitVy >= 26) ? 12
+                : ((fallHeight >= 6.5 || _hitVy >= 18) ? 8
+                : ((fallHeight >= 3.2 || _hitVy >= 12) ? 5 : 3));
               breakYantArmorOnHit(cnt, player.x, supY + 0.15, player.z);
             }
-            player.camKickY = Math.max(player.camKickY, imp * 0.24);
-            cam.shake = Math.min(0.20, cam.shake + imp * 0.12);
+            if (typeof _burstGroundWashSlam === 'function') {
+              _burstGroundWashSlam(player.x, supY, player.z, Math.max(_hitVy * 1.6, fallHeight * 4.2, 22));
+            }
+            if (_isFlyDrop && typeof showBanner === 'function') {
+              showBanner('💥 ร่วงกระแทกพื้น! เกราะหลุดกระเด็น!', '#fde047');
+            }
+            player.camKickY = Math.max(player.camKickY, Math.min(0.45, imp * 0.34));
+            cam.shake = Math.min(0.48, cam.shake + Math.max(0.14, imp * 0.22));
             _dmgProj.set(player.x, supY + 0.08, player.z);
-            burst(_dmgProj, 0xe2e8f0, 8, 4.0, 0xfde047);
+            burst(_dmgProj, 0xe2e8f0, 12, 5.2, 0xfde047);
             groundShockRing.position.y = supY + 0.055;
-            spawnGroundShock(player.x, player.z, fallHeight >= 15 ? 0xfde047 : 0x7dd3fc, 2.2 + imp * 1.4, 0.24);
-            sfx.land(imp);
+            spawnGroundShock(player.x, player.z, fallHeight >= 8 ? 0xfb923c : 0xfde047, 3.2 + imp * 3.8, 0.36);
+            sfx.land(Math.max(0.45, imp));
             if (fallHeight >= 16.0 && player.parkourState !== 'ragdoll') {
               triggerRagdollImpact(imp);
             } else if (player.speed <= 6.5) {
@@ -24600,6 +25094,7 @@ function flyTick(dt) {
           flyObj: null,
           startPos: new THREE.Vector3(),
           startQuat: new THREE.Quaternion(),
+          durability: (def.id === 'foot_L' || def.id === 'foot_R') ? 2 : 1,
           debris: null
         });
       });
@@ -24662,19 +25157,38 @@ function flyTick(dt) {
       const avail = YANT_ARMOR_SYS.pieces.filter((p) => p.state === 'attached' && (p.id !== 'head' || helmOn));
       if (!avail.length) return;
 
-      // Update world matrices once & sort by closest to impact point
+      // Update world matrices once & sort by closest to impact point (feet slightly tougher & resist a bit longer!)
       avail.forEach((p) => {
         p.group.updateWorldMatrix(true, false);
         p.group.getWorldPosition(YANT_ARMOR_SYS._vW);
-        p._d = Math.hypot(YANT_ARMOR_SYS._vW.x - impX, YANT_ARMOR_SYS._vW.y - impY, YANT_ARMOR_SYS._vW.z - impZ);
+        const _footBias = (p.id === 'foot_L' || p.id === 'foot_R') ? 0.25 : 0;
+        p._d = Math.hypot(YANT_ARMOR_SYS._vW.x - impX, YANT_ARMOR_SYS._vW.y - impY, YANT_ARMOR_SYS._vW.z - impZ) + _footBias;
       });
       avail.sort((a, b) => a._d - b._d);
 
-      const n = Math.min(avail.length, Math.max(1, count || 1));
+      const easyCount = Math.max(3, Math.round((count || 1) * 2.0));
+      const n = Math.min(avail.length, easyCount);
       const totalPieces = YANT_ARMOR_SYS.pieces.length || 20;
       const stagger = 4.35 / totalPieces; // Full-body fly-in recall completes in EXACTLY 5.0s!
       for (let i = 0; i < n; i++) {
-        _breakArmorPiece(avail[i], impX, impY, impZ, i * stagger);
+        const pc = avail[i];
+        if ((pc.id === 'foot_L' || pc.id === 'foot_R') && (pc.durability || 1) > 1) {
+          // Foot armor absorbs 1 extra hit before shattering (slightly tougher than other parts!)
+          pc.durability -= 1;
+          pc.group.getWorldPosition(YANT_ARMOR_SYS._vW);
+          if (typeof _spawnYFXSparkBurst === 'function') {
+            _spawnYFXSparkBurst(YANT_ARMOR_SYS._vW.x, YANT_ARMOR_SYS._vW.y, YANT_ARMOR_SYS._vW.z, 0x38bdf8, 0xfde047, 5, 6);
+          }
+          continue;
+        }
+        _breakArmorPiece(pc, impX, impY, impZ, i * stagger);
+      }
+      if (typeof YANT_ARMOR_SYS !== 'undefined' && YANT_ARMOR_SYS.pieces.length > 0 && YANT_ARMOR_SYS.pieces.every((p) => p.state !== 'attached')) {
+        if (typeof FLY !== 'undefined') {
+          FLY.armorLock = true;
+          if (FLY.on && typeof setFly === 'function') setFly(false);
+        }
+        if (typeof showBanner === 'function') showBanner('🛡 เกราะแตกหมด! ปิดไอพ่นและการบินจนกว่าเกราะจะสวมครบ', '#fb7185');
       }
       _playArmorSfx('break');
       if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, 0.22);
@@ -24695,7 +25209,11 @@ function flyTick(dt) {
       avail.forEach((p, idx) => {
         _breakArmorPiece(p, px + (Math.random() - 0.5) * 0.4, py, pz + (Math.random() - 0.5) * 0.4, idx * stagger);
       });
-      if (typeof showBanner === 'function') showBanner('เกราะเทวายันต์แตกทั้งตัว! รอ 2.4 วิ → ประกอบกลับ 5.0 วิ', '#fde047');
+      if (typeof FLY !== 'undefined') {
+        FLY.armorLock = true;
+        if (FLY.on && typeof setFly === 'function') setFly(false);
+      }
+      if (typeof showBanner === 'function') showBanner('เกราะเทวายันต์แตกทั้งตัว! ปิดไอพ่นและการบินจนกว่าเกราะจะสวมครบ', '#fde047');
       if (typeof sfx !== 'undefined' && sfx.sonicBoom) sfx.sonicBoom();
       if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, 0.22);
       if (typeof YFX !== 'undefined') { YFX.fovPunch = Math.max(YFX.fovPunch || 0, 6.2); YFX.camRollTarget = 0.065; YFX.camRollTimer = 0.34; }
@@ -24815,12 +25333,19 @@ function flyTick(dt) {
             if (p.jetGroup) p.jetGroup.visible = false;
             p.flyObj = null;
             p.state = 'attached';
+            p.durability = (p.id === 'foot_L' || p.id === 'foot_R') ? 2 : 1;
             p.popT = 0.22;
             p.group.visible = (p.id !== 'head' || helmOn);
             if (typeof _spawnYFXSparkBurst === 'function') {
               _spawnYFXSparkBurst(YANT_ARMOR_SYS._vTarget.x, YANT_ARMOR_SYS._vTarget.y, YANT_ARMOR_SYS._vTarget.z, 0xfde047, 0x22d3ee, 4, 5);
             }
             _spawnJointSteamVent(YANT_ARMOR_SYS._vTarget.x, YANT_ARMOR_SYS._vTarget.y, YANT_ARMOR_SYS._vTarget.z, 4, 0x67e8f9);
+            if (typeof FLY !== 'undefined' && FLY.armorLock && YANT_ARMOR_SYS.pieces.every((pc) => pc.state === 'attached')) {
+              FLY.armorLock = false;
+              if (FLY.chip && (!window.YANT_POWER || window.YANT_POWER.state === 'online')) FLY.chip.textContent = '🚀 บิน';
+              if (typeof showBanner === 'function') showBanner('🛡 เกราะสวมครบ 100%! พร้อมเปิดระบบบินอีกครั้ง', '#22d3ee');
+              _playArmorSfx('helmet_on');
+            }
             _playArmorSfx('lock');
             if (typeof cam !== 'undefined') cam.shake = Math.max(cam.shake || 0, 0.055);
             if (typeof YFX !== 'undefined') {
@@ -26270,12 +26795,8 @@ function flyTick(dt) {
               PWR.power = 100;
               PWR.state = 'online';
               PWR.lastZoneMask = 0;
-              if (typeof FLY !== 'undefined' && FLY.on) {
-                FLY.awaitReignite = true;
-                if (typeof showBanner === 'function') showBanner('⚡ พลังงานเต็ม 100%! กดปุ่ม "ขึ้น" เพื่อจุดไอพ่นกลางอากาศ', '#fde047');
-              } else {
-                if (typeof showBanner === 'function') showBanner('⚡ พลังงานชุดเต็ม 100% · กำลังรีบูต AI HUD', '#22d3ee');
-              }
+              if (typeof FLY !== 'undefined') FLY.awaitReignite = false;
+              if (typeof showBanner === 'function') showBanner('⚡ พลังงานชุดเต็ม 100% · พร้อมเปิดระบบบินอีกครั้ง', '#22d3ee');
             }
           } else {
             let drain = 0;
@@ -26292,8 +26813,12 @@ function flyTick(dt) {
               if (PWR.power <= 0) {
                 PWR.power = 0;
                 PWR.state = 'offline';
-                PWR.sputterT = isFlying ? 1.85 : 0;
+                PWR.sputterT = 0;
                 PWR.lastZoneMask = 0;
+                if (isFlying && typeof setFly === 'function') {
+                  setFly(false);
+                  if (typeof showBanner === 'function') showBanner('⚡ พลังงานหมด! ปิดไอพ่นและการบินจนกว่ารีชาร์จครบ 100%', '#fb923c');
+                }
               }
             } else if (PWR.power < 100) {
               const _rg = 6.8 * _stP.powerRegenMul;
@@ -26322,9 +26847,12 @@ function flyTick(dt) {
           }
         }
         if (typeof FLY !== 'undefined' && FLY.chip) {
-          if (!powerOnline && !isFlying) {
+          const _afUi = (typeof window.getArmorFlightState === 'function') ? window.getArmorFlightState() : null;
+          if (_afUi && FLY.armorLock && _afUi.total > 0) {
+            FLY.chip.textContent = '🛡 เกราะ ' + _afUi.attached + '/' + _afUi.total;
+          } else if (!powerOnline && !isFlying) {
             FLY.chip.textContent = '⚡ ชาร์จ ' + pwrRounded + '%';
-          } else if (powerOnline && !isFlying && FLY.chip.textContent.indexOf('ชาร์จ') !== -1) {
+          } else if (powerOnline && !isFlying && (FLY.chip.textContent.indexOf('ชาร์จ') !== -1 || FLY.chip.textContent.indexOf('เกราะ') !== -1)) {
             FLY.chip.textContent = '🚀 บิน';
           }
         }
@@ -26477,7 +27005,8 @@ function flyTick(dt) {
             callTxt = '⚡ พลังงานชุดต่ำ (' + pwrRounded + '%) · ลดการใช้เทอร์โบ!';
           } else if (isFlying && typeof FLY._jetsOnline === 'number' && FLY._jetsOnline < 6) {
             mood = 'danger';
-            callTxt = '⚠ ไอพ่นหลุด ' + (6 - FLY._jetsOnline) + '/6 · เสียสมดุลการบิน!';
+            const _ms = FLY._missSummary ? (FLY._missSummary + 'หลุด · ') : ('ไอพ่นหลุด ' + (6 - FLY._jetsOnline) + '/6 · ');
+            callTxt = '⚠ ' + _ms + 'ไอพ่นอื่นรับภาระหนัก! (' + FLY._jetsOnline + '/6)';
           } else if (hpPct < 35) {
             mood = 'danger';
             callTxt = '⚠ HP ต่ำ (' + Math.round(hpPct) + '%) · หลบการโจมตี!';
